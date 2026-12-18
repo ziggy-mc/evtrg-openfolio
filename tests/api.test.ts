@@ -1,0 +1,319 @@
+import { beforeAll, afterAll, beforeEach, describe, it, expect, vi } from 'vitest';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { MongoClient } from 'mongodb';
+import request from 'supertest';
+import { randomBytes, createHash, randomUUID } from 'node:crypto';
+import { mkdtemp, rm, access, writeFile, mkdir } from 'node:fs/promises';
+import path from 'node:path';
+import { createApp } from '../apps/api/src/app';
+import { loadConfig } from '../apps/api/src/config';
+import { Store, type Account } from '../apps/api/src/store';
+import { newProject, newId, type Project } from '../packages/shared/src/schema';
+import { DAY } from '../packages/shared/src/retention';
+let mongo: MongoMemoryServer,
+  client: MongoClient,
+  store: Store,
+  app: ReturnType<typeof createApp>,
+  directory: string;
+let account: Account, cookie: string, csrf: string;
+const origin = 'http://localhost:3000';
+const png = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aEtEAAAAASUVORK5CYII=',
+  'base64',
+);
+const put = (p: Project, revision = 0, generation = account.generation) =>
+  request(app)
+    .put(`/api/projects/${p.id}`)
+    .set('Cookie', cookie)
+    .set('Origin', origin)
+    .set('x-csrf-token', csrf)
+    .send({ document: p, revision, generation });
+const upload = (id: string, projectId: string, bytes = png) =>
+  request(app)
+    .post(`/api/assets/${id}`)
+    .set('Cookie', cookie)
+    .set('Origin', origin)
+    .set('x-csrf-token', csrf)
+    .set('x-workspace-generation', account.generation)
+    .set('x-project-id', projectId)
+    .set('x-file-name', 'image.png')
+    .set('Content-Type', 'application/octet-stream')
+    .send(bytes);
+beforeAll(async () => {
+  directory = await mkdtemp(path.resolve('work/api-test-'));
+  mongo = await MongoMemoryServer.create({
+    binary: { version: '7.0.14', downloadDir: path.resolve('work/mongodb') },
+  });
+  client = new MongoClient(mongo.getUri());
+  await client.connect();
+  const config = loadConfig({
+    ASSET_DIRECTORY: directory,
+    SESSION_SECRET: 'test-secret-32-characters-long-enough',
+    DISCORD_CLIENT_ID: 'test-client',
+    DISCORD_CLIENT_SECRET: 'test-secret',
+    CLOUD_ASSET_BYTES: String(png.length * 2),
+  });
+  store = new Store(client.db('test'), config);
+  await store.init();
+  app = createApp(config, store);
+});
+afterAll(async () => {
+  await client?.close();
+  await mongo?.stop();
+  if (directory) await rm(directory, { recursive: true, force: true });
+});
+beforeEach(async () => {
+  await store.accounts.deleteMany({});
+  await store.sessions.deleteMany({});
+  account = await store.account('123', 'Test Person');
+  account = await store.mutate(account._id, (a) => {
+    a.consent = true;
+  });
+  const raw = randomBytes(32).toString('hex');
+  csrf = randomBytes(32).toString('hex');
+  cookie = `openfolio_session=${raw}`;
+  await store.sessions.insertOne({
+    _id: createHash('sha256').update(raw).digest('hex'),
+    userId: account._id,
+    csrf,
+    expiresAt: new Date(Date.now() + DAY),
+  });
+});
+describe('real MongoDB cloud API', () => {
+  it('requests only Discord identify and rejects unverified OAuth state', async () => {
+    const login = await request(app).get('/api/auth/discord');
+    expect(login.status).toBe(302);
+    const u = new URL(login.headers.location);
+    expect(u.searchParams.get('scope')).toBe('identify');
+    expect(u.searchParams.get('state')).toHaveLength(64);
+    const callback = await request(app).get('/api/auth/discord/callback?code=fake&state=wrong');
+    expect(callback.status).toBe(400);
+    expect(callback.body.error.code).toBe('OAUTH_STATE');
+  });
+  it('exchanges verified OAuth state for a hashed session and discards/revokes the provider token', async () => {
+    const login = await request(app).get('/api/auth/discord');
+    const state = new URL(login.headers.location).searchParams.get('state');
+    const stateCookie = login.headers['set-cookie'][0].split(';')[0];
+    const provider = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const u = String(input);
+      if (u.endsWith('/oauth2/token'))
+        return new Response(
+          JSON.stringify({ access_token: 'temporary-access', refresh_token: 'temporary-refresh' }),
+          { status: 200 },
+        );
+      if (u.endsWith('/users/@me'))
+        return new Response(JSON.stringify({ id: '789', username: 'OAuth Person' }), {
+          status: 200,
+        });
+      if (u.endsWith('/token/revoke')) return new Response('', { status: 200 });
+      throw new Error('Unexpected provider call');
+    });
+    try {
+      const callback = await request(app)
+        .get(`/api/auth/discord/callback?code=single-use-code&state=${state}`)
+        .set('Cookie', stateCookie);
+      expect(callback.status).toBe(302);
+      expect(callback.headers.location).toBe('/dashboard');
+      const setCookies = callback.headers['set-cookie'] as unknown as string[];
+      expect(setCookies.join(';')).toContain('HttpOnly');
+      const raw = setCookies
+        .find((c) => c.startsWith('openfolio_session='))!
+        .split(';')[0]
+        .split('=')[1];
+      const stored = await store.sessions.findOne({ userId: '789' });
+      expect(stored?._id).toBe(createHash('sha256').update(raw).digest('hex'));
+      const record = await store.accounts.findOne({ _id: '789' });
+      expect(JSON.stringify(record)).not.toMatch(/temporary-access|temporary-refresh/);
+      expect(provider.mock.calls.some(([u]) => String(u).endsWith('/token/revoke'))).toBe(true);
+    } finally {
+      provider.mockRestore();
+    }
+  });
+
+  it('requires authentication, origin, CSRF and explicit consent', async () => {
+    const p = newProject();
+    expect((await request(app).get('/api/me')).status).toBe(401);
+    expect(
+      (await request(app).put(`/api/projects/${p.id}`).set('Cookie', cookie).send({})).status,
+    ).toBe(403);
+    await store.mutate(account._id, (a) => {
+      a.consent = false;
+    });
+    expect((await put(p)).status).toBe(403);
+  });
+  it('does not extend retention for account reads, deliberate dashboard returns, or unchanged autosaves', async () => {
+    const p = newProject();
+    expect((await put(p)).status).toBe(200);
+    const before = (await store.accounts.findOne({ _id: account._id }))!.retention.expiresAt;
+    p.updatedAt = new Date(Date.now() + 5000).toISOString();
+    const save = await put(p, 1);
+    expect(save.body.revision).toBe(1);
+    expect(
+      (
+        await request(app)
+          .post('/api/return')
+          .set('Cookie', cookie)
+          .set('Origin', origin)
+          .set('x-csrf-token', csrf)
+      ).status,
+    ).toBe(200);
+    await request(app).get('/api/me').set('Cookie', cookie);
+    expect((await store.accounts.findOne({ _id: account._id }))!.retention.expiresAt).toBe(before);
+  });
+  it('atomically limits cloud projects under concurrent requests', async () => {
+    const results = await Promise.all(Array.from({ length: 6 }, () => put(newProject())));
+    expect(results.filter((r) => r.status === 200)).toHaveLength(3);
+    expect(results.filter((r) => r.status === 409)).toHaveLength(3);
+    expect((await store.accounts.findOne({ _id: account._id }))!.projects).toHaveLength(3);
+  });
+  it('rejects simultaneous conflicting revisions and preserves the accepted content', async () => {
+    const p = newProject();
+    await put(p);
+    const left = structuredClone(p),
+      right = structuredClone(p);
+    left.config.profile.name = 'left';
+    right.config.profile.name = 'right';
+    const results = await Promise.all([put(left, 1), put(right, 1)]);
+    expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+    const saved = await request(app).get(`/api/projects/${p.id}`).set('Cookie', cookie);
+    expect(['left', 'right']).toContain(saved.body.document.config.profile.name);
+    expect(saved.body.revision).toBe(2);
+  });
+  it('atomically enforces aggregate file quota during simultaneous uploads', async () => {
+    const p = newProject();
+    await put(p);
+    const ids = [newId(), newId(), newId(), newId()];
+    const results = await Promise.all(ids.map((id) => upload(id, p.id)));
+    expect(results.filter((r) => r.status === 201)).toHaveLength(2);
+    expect(results.filter((r) => r.status === 409)).toHaveLength(2);
+    const a = (await store.accounts.findOne({ _id: account._id }))!;
+    expect(a.assets.reduce((n, x) => n + x.size, 0)).toBe(png.length * 2);
+  });
+  it('verifies signatures and prevents cross-account file access', async () => {
+    const p = newProject();
+    await put(p);
+    expect((await upload(newId(), p.id, Buffer.from('<script>alert(1)</script>'))).status).toBe(
+      415,
+    );
+    const id = newId();
+    expect((await upload(id, p.id)).status).toBe(201);
+    expect((await request(app).get(`/api/assets/${id}`)).status).toBe(401);
+    await store.sessions.updateMany({}, { $set: { userId: '456' } });
+    await store.account('456', 'Other');
+    expect((await request(app).get(`/api/assets/${id}`).set('Cookie', cookie)).status).toBe(404);
+  });
+  it('blocks expired assets immediately and rejects stale recreation after cleanup', async () => {
+    const p = newProject();
+    await put(p);
+    const id = newId();
+    await upload(id, p.id);
+    await store.mutate(account._id, (a) => {
+      a.retention.expiresAt = Date.now() - 1;
+    });
+    expect((await request(app).get(`/api/assets/${id}`).set('Cookie', cookie)).status).toBe(404);
+    expect((await put(p, 1)).status).toBe(410);
+    const a = (await store.accounts.findOne({ _id: account._id }))!;
+    expect(a.projects).toEqual([]);
+    expect(a.assets).toEqual([]);
+    expect(a.generation).not.toBe(account.generation);
+    await expect(access(store.path(account._id, account.generation, id))).rejects.toThrow();
+  });
+  it('meaningful changes reset normal expiry but cannot restart vacation protection', async () => {
+    const p = newProject();
+    await put(p);
+    await store.mutate(account._id, (a) => {
+      a.retention.expiresAt = Date.now() + DAY;
+    });
+    p.config.profile.name = 'New name';
+    await put(p, 1);
+    let a = (await store.accounts.findOne({ _id: account._id }))!;
+    expect(a.retention.expiresAt).toBeGreaterThan(Date.now() + 6.9 * DAY);
+    await request(app)
+      .post('/api/vacation')
+      .set('Cookie', cookie)
+      .set('Origin', origin)
+      .set('x-csrf-token', csrf);
+    a = (await store.accounts.findOne({ _id: account._id }))!;
+    p.config.profile.name = 'Another name';
+    await put(p, 2);
+    expect((await store.accounts.findOne({ _id: account._id }))!.retention).toEqual(a.retention);
+    expect(
+      (
+        await request(app)
+          .post('/api/vacation')
+          .set('Cookie', cookie)
+          .set('Origin', origin)
+          .set('x-csrf-token', csrf)
+      ).status,
+    ).toBe(409);
+  });
+  it('keeps shared files when a duplicated cloud project still references them', async () => {
+    const p = newProject();
+    const id = newId();
+    p.assets = [{ id, name: 'image.png', mime: 'image/png', size: png.length }];
+    await put(p);
+    await upload(id, p.id);
+    const duplicate = { ...structuredClone(p), id: newId() };
+    await put(duplicate);
+    const result = await request(app)
+      .delete(`/api/projects/${p.id}`)
+      .set('Cookie', cookie)
+      .set('Origin', origin)
+      .set('x-csrf-token', csrf)
+      .set('x-workspace-generation', account.generation)
+      .set('x-project-revision', '1');
+    expect(result.status).toBe(200);
+    expect((await request(app).get(`/api/assets/${id}`).set('Cookie', cookie)).status).toBe(200);
+    expect((await store.accounts.findOne({ _id: account._id }))!.assets[0].projectId).toBe(
+      duplicate.id,
+    );
+  });
+  it('deletes cloud content and all sessions on account deletion', async () => {
+    const p = newProject();
+    await put(p);
+    const id = newId();
+    await upload(id, p.id);
+    expect(
+      (
+        await request(app)
+          .delete('/api/account')
+          .set('Cookie', cookie)
+          .set('Origin', origin)
+          .set('x-csrf-token', csrf)
+      ).status,
+    ).toBe(200);
+    expect(await store.accounts.countDocuments()).toBe(0);
+    expect(await store.sessions.countDocuments()).toBe(0);
+    await expect(access(store.path(account._id, account.generation, id))).rejects.toThrow();
+  });
+  it('reclaims a crashed upload reservation even when no final file exists', async () => {
+    const p = newProject();
+    await put(p);
+    const id = newId();
+    await store.mutate(account._id, (a) => {
+      a.assets.push({
+        id,
+        name: 'image.png',
+        mime: 'image/png',
+        size: png.length,
+        hash: 'pending',
+        ready: false,
+        createdAt: Date.now() - 7200000,
+        projectId: p.id,
+      });
+    });
+    await store.cleanup();
+    expect((await store.accounts.findOne({ _id: account._id }))!.assets).toEqual([]);
+    expect((await store.accounts.findOne({ _id: account._id }))!.projects).toHaveLength(1);
+  });
+  it('orphan cleanup is idempotent and removes crash remnants after the grace period', async () => {
+    const oldGeneration = randomUUID();
+    const dir = path.dirname(store.path(account._id, oldGeneration, newId()));
+    await mkdir(dir, { recursive: true });
+    const file = path.join(dir, newId());
+    await writeFile(file, png);
+    await store.cleanup(Date.now() + 2 * 3600000);
+    await expect(access(file)).rejects.toThrow();
+    await store.cleanup(Date.now() + 2 * 3600000);
+  });
+});

@@ -1,0 +1,12 @@
+node_modules/
+dist/
+apps/web/dist/
+.env
+.env.*
+!.env.example
+data/
+coverage/
+playwright-report/
+test-results/
+work/
+*.log

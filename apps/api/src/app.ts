@@ -1,0 +1,599 @@
+import express, { type Request, type Response, type NextFunction } from 'express';
+import cookieParser from 'cookie-parser';
+import helmet from 'helmet';
+import { rateLimit } from 'express-rate-limit';
+import { randomBytes, randomUUID, createHash, timingSafeEqual } from 'node:crypto';
+import { mkdir, writeFile, rename, rm, readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { z, ZodError } from 'zod';
+import { projectSchema, idSchema } from '../../../packages/shared/src/schema.js';
+import {
+  meaningfulEdit,
+  deliberateReturn,
+  activateVacation,
+  expired,
+} from '../../../packages/shared/src/retention.js';
+import { type AppConfig } from './config.js';
+import { type Store, type Account, type Session, ApiError } from './store.js';
+import { verifyAsset } from './assets.js';
+const hash = (v: string) => createHash('sha256').update(v).digest('hex');
+export const projectHash = (v: unknown) => hash(JSON.stringify(v));
+const equal = (a: string, b: string) =>
+  a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+declare module 'express-serve-static-core' {
+  interface Locals {
+    session?: Session;
+    account?: Account;
+    previewNonce: string;
+  }
+}
+export function createApp(config: AppConfig, store?: Store) {
+  const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', config.trustProxy);
+  app.use((_req, res, next) => {
+    res.locals.previewNonce = randomBytes(24).toString('base64');
+    next();
+  });
+  app.use(
+    helmet({
+      contentSecurityPolicy: {
+        directives: {
+          defaultSrc: ["'self'"],
+          scriptSrc: ["'self'", (_req, res) => `'nonce-${(res as Response).locals.previewNonce}'`],
+          styleSrc: ["'self'", "'unsafe-inline'"],
+          imgSrc: ["'self'", 'data:', 'blob:'],
+          mediaSrc: ["'self'", 'data:', 'blob:'],
+          fontSrc: ["'self'", 'data:', 'blob:'],
+          frameSrc: [
+            "'self'",
+            'blob:',
+            'https://www.youtube-nocookie.com',
+            'https://open.spotify.com',
+          ],
+          connectSrc: ["'self'"],
+          objectSrc: ["'none'"],
+          baseUri: ["'none'"],
+          formAction: ["'self'"],
+          upgradeInsecureRequests: config.production ? [] : null,
+        },
+      },
+      crossOriginEmbedderPolicy: false,
+      referrerPolicy: { policy: 'no-referrer' },
+      strictTransportSecurity: config.production ? undefined : false,
+    }),
+  );
+  app.use(cookieParser(config.sessionSecret));
+  const api = express.Router();
+  app.use('/api', api);
+  api.use((_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+  api.use(
+    rateLimit({ windowMs: 60000, limit: 150, standardHeaders: 'draft-8', legacyHeaders: false }),
+  );
+  api.get('/health', async (_req, res) => {
+    if (store) {
+      await store.db.command({ ping: 1 });
+    }
+    res.json({ ok: true, cloud: !!store });
+  });
+  api.get('/config', (_req, res) =>
+    res.json({
+      cloud: !!store,
+      discord: !!store && !!config.discordId && !!config.discordSecret,
+      limits: {
+        projects: config.maxProjects,
+        assetBytes: config.maxAssetBytes,
+        projectBytes: config.maxProjectBytes,
+      },
+      retention: {
+        normalDays: config.normalDays,
+        vacationDays: config.vacationDays,
+        cooldownDays: config.cooldownDays,
+      },
+      branding: { name: process.env.APP_NAME || 'Openfolio' },
+    }),
+  );
+  const cookie = config.production ? '__Host-openfolio' : 'openfolio_session';
+  const options = {
+    httpOnly: true,
+    secure: config.production,
+    sameSite: 'lax' as const,
+    path: '/',
+  };
+  const cloud = (_req: Request, _res: Response, next: NextFunction) => {
+    if (!store)
+      throw new ApiError(
+        503,
+        'CLOUD_DISABLED',
+        'Cloud storage is not configured. The local builder is fully available.',
+      );
+    next();
+  };
+  const auth = async (req: Request, res: Response, next: NextFunction) => {
+    const token = req.cookies[cookie];
+    if (typeof token !== 'string')
+      throw new ApiError(401, 'SIGN_IN', 'Sign in with Discord to use cloud storage');
+    const session = await store!.sessions.findOne({
+      _id: hash(token),
+      expiresAt: { $gt: new Date() },
+    });
+    if (!session)
+      throw new ApiError(401, 'SESSION_EXPIRED', 'Your session expired. Sign in again.');
+    const account = await store!.expire(session.userId);
+    if (!account) throw new ApiError(401, 'SESSION_EXPIRED', 'Please sign in again');
+    res.locals.session = session;
+    res.locals.account = account;
+    next();
+  };
+  const csrf = (req: Request, res: Response, next: NextFunction) => {
+    if (
+      req.get('origin') !== config.appUrl ||
+      !equal(req.get('x-csrf-token') || '', res.locals.session!.csrf)
+    )
+      throw new ApiError(403, 'CSRF', 'Request origin or security token is invalid');
+    next();
+  };
+  const json = express.json({ limit: config.maxProjectBytes + 65536 });
+  api.get(
+    '/auth/discord',
+    cloud,
+    rateLimit({ windowMs: 60000, limit: 10, standardHeaders: 'draft-8', legacyHeaders: false }),
+    (_req, res) => {
+      if (!config.discordId || !config.discordSecret)
+        throw new ApiError(
+          503,
+          'OAUTH_DISABLED',
+          'Discord authentication has not been configured by this instance operator',
+        );
+      const state = randomBytes(32).toString('hex');
+      res.cookie('oauth_state', state, { ...options, signed: true, maxAge: 600000 });
+      const u = new URL('https://discord.com/oauth2/authorize');
+      u.search = new URLSearchParams({
+        client_id: config.discordId,
+        redirect_uri: config.discordCallback,
+        response_type: 'code',
+        scope: 'identify',
+        state,
+      }).toString();
+      res.redirect(u.href);
+    },
+  );
+  api.get('/auth/discord/callback', cloud, async (req, res) => {
+    const state = typeof req.query.state === 'string' ? req.query.state : '';
+    const expected = req.signedCookies.oauth_state;
+    res.clearCookie('oauth_state', options);
+    if (
+      !state ||
+      typeof expected !== 'string' ||
+      !equal(state, expected) ||
+      typeof req.query.code !== 'string'
+    )
+      throw new ApiError(
+        400,
+        'OAUTH_STATE',
+        'Sign-in could not be verified. Start again from the sign-in page.',
+      );
+    const response = await fetch('https://discord.com/api/oauth2/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: config.discordId,
+        client_secret: config.discordSecret,
+        grant_type: 'authorization_code',
+        code: req.query.code,
+        redirect_uri: config.discordCallback,
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok)
+      throw new ApiError(
+        502,
+        'OAUTH_FAILED',
+        'Discord did not complete sign-in. Please try again.',
+      );
+    const token = z.object({ access_token: z.string() }).parse(await response.json());
+    let user: { id: string; username: string };
+    try {
+      const r = await fetch('https://discord.com/api/users/@me', {
+        headers: { Authorization: `Bearer ${token.access_token}` },
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!r.ok) throw new Error();
+      user = z
+        .object({ id: z.string().regex(/^\d{1,30}$/), username: z.string().max(100) })
+        .parse(await r.json());
+    } finally {
+      await fetch('https://discord.com/api/oauth2/token/revoke', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id: config.discordId,
+          client_secret: config.discordSecret,
+          token: token.access_token,
+          token_type_hint: 'access_token',
+        }),
+        signal: AbortSignal.timeout(5000),
+      }).catch(() => undefined);
+    }
+    await store!.account(user.id, user.username);
+    await store!.expire(user.id);
+    await store!.mutate(user.id, (a) => {
+      a.retention = deliberateReturn(a.retention, Date.now(), config.normalDays);
+    });
+    const raw = randomBytes(32).toString('hex');
+    await store!.sessions.insertOne({
+      _id: hash(raw),
+      userId: user.id,
+      csrf: randomBytes(32).toString('hex'),
+      expiresAt: new Date(Date.now() + config.sessionDays * 86400000),
+    });
+    res.cookie(cookie, raw, { ...options, maxAge: config.sessionDays * 86400000 });
+    res.redirect('/dashboard');
+  });
+  api.use(cloud, auth);
+  const describe = (a: Account, s: Session) => ({
+    name: a.name,
+    csrf: s.csrf,
+    generation: a.generation,
+    consent: a.consent,
+    retention: a.retention,
+    active: a.active,
+    usedBytes: a.assets.reduce((sum, x) => sum + x.size, 0),
+    assets: a.assets,
+    projects: a.projects.map((p) => ({
+      id: p.document.id,
+      title: p.document.title,
+      updatedAt: p.document.updatedAt,
+      revision: p.revision,
+    })),
+    limits: {
+      projects: config.maxProjects,
+      assetBytes: config.maxAssetBytes,
+      projectBytes: config.maxProjectBytes,
+    },
+  });
+  api.get('/me', (_req, res) => res.json(describe(res.locals.account!, res.locals.session!)));
+  api.post('/return', csrf, async (_req, res) => {
+    const a = await store!.mutate(res.locals.session!.userId, (a) => {
+      a.retention = deliberateReturn(a.retention, Date.now(), config.normalDays);
+    });
+    res.json(describe(a, res.locals.session!));
+  });
+  api.post('/consent', csrf, json, async (req, res) => {
+    if (req.body?.accept !== true)
+      throw new ApiError(400, 'CONSENT', 'Explicit consent is required');
+    const a = await store!.mutate(res.locals.session!.userId, (a) => {
+      a.consent = true;
+    });
+    res.json(describe(a, res.locals.session!));
+  });
+  api.post('/logout', csrf, async (_req, res) => {
+    await store!.sessions.deleteOne({ _id: res.locals.session!._id });
+    res.clearCookie(cookie, options);
+    res.json({ ok: true });
+  });
+  api.post('/vacation', csrf, async (_req, res) => {
+    const a = await store!.mutate(res.locals.session!.userId, (a) => {
+      if (!a.active || expired(a.retention, Date.now()))
+        throw new ApiError(
+          400,
+          'NO_WORKSPACE',
+          'Save a cloud project before activating Extended Retention',
+        );
+      try {
+        a.retention = activateVacation(
+          a.retention,
+          Date.now(),
+          config.vacationDays,
+          config.cooldownDays,
+        );
+      } catch {
+        throw new ApiError(409, 'COOLDOWN', 'Extended Retention is not yet available');
+      }
+    });
+    res.json(describe(a, res.locals.session!));
+  });
+  api.get('/projects/:id', async (req, res) => {
+    const id = idSchema.parse(req.params.id);
+    const a = res.locals.account!;
+    const p = a.projects.find((p) => p.document.id === id);
+    if (!p) throw new ApiError(404, 'NOT_FOUND', 'Cloud project was not found');
+    res.json({ ...p, generation: a.generation });
+  });
+  api.put('/projects/:id', csrf, json, async (req, res) => {
+    const body = z
+      .object({
+        document: projectSchema,
+        revision: z.number().int().min(0),
+        generation: z.string().uuid(),
+      })
+      .parse(req.body);
+    if (body.document.id !== req.params.id)
+      throw new ApiError(400, 'ID_MISMATCH', 'Project identifiers differ');
+    const serialized = JSON.stringify(body.document);
+    if (Buffer.byteLength(serialized) > config.maxProjectBytes)
+      throw new ApiError(
+        413,
+        'PROJECT_QUOTA',
+        'Project configuration exceeds the cloud project limit. Your local project is safe.',
+      );
+    const id = res.locals.session!.userId;
+    await store!.requireCurrent(id, body.generation);
+    const digest = hash(serialized);
+    const account = await store!.mutate(id, (a) => {
+      if (a.generation !== body.generation || (a.active && expired(a.retention, Date.now())))
+        throw new ApiError(
+          410,
+          'WORKSPACE_EXPIRED',
+          'Cloud workspace expired. Local copies are safe.',
+        );
+      if (!a.consent)
+        throw new ApiError(403, 'CONSENT', 'Review and accept the cloud retention policy first');
+      const index = a.projects.findIndex((p) => p.document.id === body.document.id);
+      const existing = a.projects[index];
+      if ((existing?.revision || 0) !== body.revision)
+        throw new ApiError(
+          409,
+          'REVISION_CONFLICT',
+          'Another device changed this project. Download the cloud version and keep your local copy.',
+        );
+      if (!existing && a.projects.length >= config.maxProjects)
+        throw new ApiError(
+          409,
+          'PROJECT_QUOTA',
+          'Your cloud workspace is full. Local projects are unlimited.',
+        );
+      // Ignore timestamps when deciding whether an autosave contains a meaningful edit.
+      const content = (p: typeof body.document) =>
+        JSON.stringify({ title: p.title, config: p.config, assets: p.assets });
+      if (existing && content(existing.document) === content(body.document)) return;
+      const next = {
+        document: body.document,
+        revision: (existing?.revision || 0) + 1,
+        hash: digest,
+      };
+      if (index < 0) a.projects.push(next);
+      else a.projects[index] = next;
+      a.active = true;
+      a.retention = meaningfulEdit(a.retention, Date.now(), config.normalDays);
+    });
+    const p = account.projects.find((p) => p.document.id === body.document.id)!;
+    res.json({ revision: p.revision, hash: p.hash, generation: account.generation });
+  });
+  api.delete('/projects/:id', csrf, async (req, res) => {
+    const id = idSchema.parse(req.params.id);
+    const generation = z.string().uuid().parse(req.get('x-workspace-generation'));
+    const revision = z.coerce.number().int().min(1).parse(req.get('x-project-revision'));
+    const owner = res.locals.session!.userId;
+    await store!.requireCurrent(owner, generation);
+    const removed: string[] = [];
+    const removedFiles: string[] = [];
+    await store!.mutate(owner, (a) => {
+      removed.length = 0;
+      removedFiles.length = 0;
+      if (a.generation !== generation || expired(a.retention, Date.now()))
+        throw new ApiError(410, 'WORKSPACE_EXPIRED', 'Workspace expired');
+      const p = a.projects.find((p) => p.document.id === id);
+      if (!p) throw new ApiError(404, 'NOT_FOUND', 'Project not found');
+      if (p.revision !== revision)
+        throw new ApiError(
+          409,
+          'REVISION_CONFLICT',
+          'Cloud revision changed. Refresh before deleting.',
+        );
+      a.projects = a.projects.filter((p) => p.document.id !== id);
+      for (const asset of a.assets) {
+        if (asset.projectId === id) {
+          const other = a.projects.find((p) => p.document.assets.some((m) => m.id === asset.id));
+          if (other) asset.projectId = other.document.id;
+          else {
+            removed.push(asset.id);
+            removedFiles.push(asset.fileId || asset.id);
+          }
+        }
+      }
+      a.assets = a.assets.filter((x) => !removed.includes(x.id));
+      a.retention = meaningfulEdit(a.retention, Date.now(), config.normalDays);
+    });
+    await Promise.all(
+      removedFiles.map((assetId) => rm(store!.path(owner, generation, assetId), { force: true })),
+    );
+    res.json({ ok: true });
+  });
+  api.post(
+    '/assets/:id',
+    csrf,
+    express.raw({ type: 'application/octet-stream', limit: config.maxAssetBytes }),
+    async (req, res) => {
+      const id = idSchema.parse(req.params.id);
+      const generation = z.string().uuid().parse(req.get('x-workspace-generation'));
+      const projectId = idSchema.parse(req.get('x-project-id'));
+      const name = z
+        .string()
+        .min(1)
+        .max(180)
+        .parse(decodeURIComponent(req.get('x-file-name') || ''));
+      if (!Buffer.isBuffer(req.body) || !req.body.length)
+        throw new ApiError(400, 'EMPTY_FILE', 'File is empty');
+      const bytes: Buffer = req.body;
+      const verified = await verifyAsset(bytes, name);
+      const owner = res.locals.session!.userId;
+      await store!.requireCurrent(owner, generation);
+      const directory = path.dirname(store!.path(owner, generation, id));
+      await mkdir(directory, { recursive: true, mode: 0o700 });
+      const fileId = randomUUID();
+      const temporary = path.join(directory, `.${fileId}.tmp`);
+      await writeFile(temporary, bytes, { mode: 0o600 });
+      let reserved = false;
+      try {
+        const a = await store!.mutate(owner, (a) => {
+          if (a.generation !== generation || expired(a.retention, Date.now()))
+            throw new ApiError(410, 'WORKSPACE_EXPIRED', 'Workspace expired');
+          if (!a.consent || !a.projects.some((p) => p.document.id === projectId))
+            throw new ApiError(
+              400,
+              'PROJECT_REQUIRED',
+              'Explicitly save this project to cloud before synchronizing assets',
+            );
+          const old = a.assets.find((x) => x.id === id);
+          if (old) {
+            if (old.hash === verified.hash && old.ready) return;
+            throw new ApiError(
+              409,
+              'ASSET_EXISTS',
+              'Asset identifier already exists; replace the local asset with a new identifier',
+            );
+          }
+          if (a.assets.reduce((sum, x) => sum + x.size, 0) + bytes.length > config.maxAssetBytes)
+            throw new ApiError(
+              409,
+              'ASSET_QUOTA',
+              'Cloud storage is full. This asset remains on your device.',
+            );
+          a.assets.push({
+            id,
+            name,
+            mime: verified.mime,
+            size: bytes.length,
+            hash: verified.hash,
+            ready: false,
+            fileId,
+            createdAt: Date.now(),
+            projectId,
+          });
+        });
+        if (a.assets.find((x) => x.id === id)?.ready) {
+          res.json({ ok: true });
+          return;
+        }
+        reserved = true;
+        await rename(temporary, store!.path(owner, generation, fileId));
+        await store!.mutate(owner, (a) => {
+          const m = a.assets.find((x) => x.id === id);
+          if (
+            a.generation !== generation ||
+            !m ||
+            m.fileId !== fileId ||
+            expired(a.retention, Date.now())
+          )
+            throw new ApiError(
+              410,
+              'WORKSPACE_EXPIRED',
+              'Workspace expired during synchronization',
+            );
+          m.ready = true;
+          a.retention = meaningfulEdit(a.retention, Date.now(), config.normalDays);
+        });
+        res.status(201).json({ ok: true });
+      } catch (error) {
+        if (reserved) {
+          await rm(store!.path(owner, generation, fileId), { force: true });
+          await store!
+            .mutate(owner, (a) => {
+              if (a.generation === generation)
+                a.assets = a.assets.filter((x) => x.fileId !== fileId);
+            })
+            .catch(() => undefined);
+        }
+        throw error;
+      } finally {
+        await rm(temporary, { force: true });
+      }
+    },
+  );
+  api.get('/assets/:id', async (req, res) => {
+    const id = idSchema.parse(req.params.id);
+    const a = res.locals.account!;
+    const asset = a.assets.find((x) => x.id === id && x.ready);
+    if (!asset || !a.active || expired(a.retention, Date.now()))
+      throw new ApiError(404, 'NOT_FOUND', 'Cloud asset is unavailable');
+    res.setHeader('Content-Type', asset.mime);
+    res.setHeader('Content-Disposition', `attachment; filename="${id}"`);
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    res.sendFile(store!.path(a._id, a.generation, asset.fileId || id));
+  });
+  api.delete('/assets/:id', csrf, async (req, res) => {
+    const id = idSchema.parse(req.params.id);
+    const generation = z.string().uuid().parse(req.get('x-workspace-generation'));
+    const owner = res.locals.session!.userId;
+    await store!.requireCurrent(owner, generation);
+    let fileId = id;
+    await store!.mutate(owner, (a) => {
+      if (a.generation !== generation || expired(a.retention, Date.now()))
+        throw new ApiError(410, 'WORKSPACE_EXPIRED', 'Workspace expired');
+      const asset = a.assets.find((x) => x.id === id);
+      if (!asset) throw new ApiError(404, 'NOT_FOUND', 'Asset not found');
+      fileId = asset.fileId || asset.id;
+      a.assets = a.assets.filter((x) => x.id !== id);
+      a.retention = meaningfulEdit(a.retention, Date.now(), config.normalDays);
+    });
+    await rm(store!.path(owner, generation, fileId), { force: true });
+    res.json({ ok: true });
+  });
+  api.delete('/account', csrf, async (_req, res) => {
+    const id = res.locals.session!.userId;
+    await store!.accounts.deleteOne({ _id: id });
+    await store!.sessions.deleteMany({ userId: id });
+    await rm(path.join(config.assetDir, id), { recursive: true, force: true });
+    res.clearCookie(cookie, options);
+    res.json({ ok: true });
+  });
+  api.use((_req, _res) => {
+    throw new ApiError(404, 'NOT_FOUND', 'API route not found');
+  });
+  const web = path.resolve('apps/web/dist');
+  const shell = async (_req: Request, res: Response) => {
+    const html = await readFile(path.join(web, 'index.html'), 'utf8');
+    res.setHeader('Cache-Control', 'no-cache');
+    res
+      .type('html')
+      .send(
+        html.replace(
+          '<head>',
+          `<head><meta name="preview-nonce" content="${res.locals.previewNonce}">`,
+        ),
+      );
+  };
+  app.get('/index.html', shell);
+  app.use(
+    express.static(web, {
+      index: false,
+      maxAge: config.production ? '1h' : 0,
+      setHeaders: (res, file) => {
+        if (file.endsWith('sw.js') || file.endsWith('index.html'))
+          res.setHeader('Cache-Control', 'no-cache');
+      },
+    }),
+  );
+  app.get('/{*path}', shell);
+  app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (res.headersSent) return;
+    let status = 500,
+      code = 'SERVER_ERROR',
+      message = 'Request failed. Please try again.';
+    if (error instanceof ApiError) {
+      ({ status, code, message } = error);
+    } else if (error instanceof ZodError) {
+      status = 400;
+      code = 'VALIDATION';
+      message = error.issues
+        .map((x) => `${x.path.join('.')}: ${x.message}`)
+        .join('; ')
+        .slice(0, 500);
+    } else if (error && typeof error === 'object' && 'status' in error) {
+      status = Number(error.status) || 500;
+      code = status === 413 ? 'FILE_TOO_LARGE' : 'REQUEST_FAILED';
+      message =
+        status === 413
+          ? 'The request exceeds the configured size limit. Local files are unaffected.'
+          : 'Invalid request';
+    }
+    if (status === 500)
+      console.error('API request failed:', error instanceof Error ? error.name : 'unknown');
+    res.status(status).json({ error: { code, message } });
+  });
+  return app;
+}

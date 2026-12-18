@@ -1,0 +1,5 @@
+{
+  "name": "@openfolio/shared",
+  "private": true,
+  "type": "module"
+}

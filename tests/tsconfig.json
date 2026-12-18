@@ -1,0 +1,16 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "noEmit": true,
+    "types": ["node", "vitest/globals"]
+  },
+  "include": [
+    "*.ts",
+    "../packages/shared/src",
+    "../apps/api/src",
+    "../apps/web/src/archive.ts",
+    "../apps/web/src/storage.ts"
+  ]
+}

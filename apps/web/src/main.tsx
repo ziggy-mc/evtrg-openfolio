@@ -1,0 +1,1223 @@
+import React, { Suspense, lazy, useEffect, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import {
+  ArrowUpRight,
+  ArrowRight,
+  Download,
+  Plus,
+  Upload,
+  Layers,
+  Leaf,
+  Menu,
+  X,
+  Copy,
+  Trash2,
+  Cloud,
+  HardDrive,
+  Settings,
+  ExternalLink,
+  Check,
+  ShieldCheck,
+  Code2,
+  ChevronRight,
+  LogOut,
+} from 'lucide-react';
+import { branding } from '../../../packages/shared/src/branding';
+import { newProject, type LocalProject } from '../../../packages/shared/src/schema';
+import { renderProject } from '../../../packages/shared/src/render';
+import * as storage from './storage';
+import { api, type Account, type ServerConfig, pullProject } from './cloud';
+import { importProject } from './archive';
+import { readableBytes, safeExport } from './actions';
+import './style.css';
+const Editor = lazy(() => import('./Editor'));
+const templates = [
+  { id: 'moss', title: 'A softer space', category: 'Personal / Links', color: '#dce7dc' },
+  { id: 'midnight', title: 'After hours', category: 'Creator / Portfolio', color: '#1f2942' },
+  { id: 'paper', title: 'Field notes', category: 'Writer / Personal', color: '#ecdbc8' },
+];
+class Boundary extends React.Component<{ children: React.ReactNode }, { error: string }> {
+  state = { error: '' };
+  static getDerivedStateFromError(error: Error) {
+    return { error: error.message };
+  }
+  render() {
+    return this.state.error ? (
+      <main className="document">
+        <h1>Something interrupted the builder.</h1>
+        <p>{this.state.error}</p>
+        <p>
+          Your saved local projects stay in this browser. Reload to reopen them. Browser storage
+          must be enabled.
+        </p>
+        <button onClick={() => location.reload()}>Reload</button>
+      </main>
+    ) : (
+      this.props.children
+    );
+  }
+}
+function App() {
+  const [path, setPath] = useState(location.pathname),
+    [menu, setMenu] = useState(false),
+    [message, setMessage] = useState(''),
+    [projects, setProjects] = useState<LocalProject[]>([]),
+    [account, setAccount] = useState<Account>(),
+    [server, setServer] = useState<ServerConfig>(),
+    [busy, setBusy] = useState(false),
+    [storageWarning, setStorageWarning] = useState(false);
+  const notify = (value: string) => setMessage(value);
+  const navigate = (to: string) => {
+    history.pushState({}, '', to);
+    setPath(to);
+    setMenu(false);
+    window.scrollTo(0, 0);
+  };
+  const refresh = async () => {
+    setProjects(await storage.listProjects());
+  };
+  const refreshAccount = async () => {
+    try {
+      setAccount(await api<Account>('/me'));
+    } catch {
+      setAccount(undefined);
+    }
+  };
+  const run = async (fn: () => Promise<void>) => {
+    setBusy(true);
+    try {
+      await fn();
+    } catch (e) {
+      notify(e instanceof Error ? e.message : 'The action failed. Please retry.');
+    } finally {
+      setBusy(false);
+    }
+  };
+  useEffect(() => {
+    const pop = () => setPath(location.pathname);
+    window.addEventListener('popstate', pop);
+    void refresh().catch((e) => notify(`Local storage could not be opened: ${e.message}`));
+    void storage.preference('storage-warning-dismissed', false).then((v) => setStorageWarning(!v));
+    void api<ServerConfig>('/config')
+      .then(async (s) => {
+        setServer(s);
+        document.title = `${s.branding.name} — ${branding.tagline}`;
+        if (s.cloud) await refreshAccount();
+      })
+      .catch(() => undefined);
+    return () => window.removeEventListener('popstate', pop);
+  }, []);
+  useEffect(() => {
+    if (path === '/dashboard' && account)
+      void api<Account>('/return', { method: 'POST' }, account)
+        .then(setAccount)
+        .catch((e) => notify(e.message));
+  }, [path, account?.csrf]);
+  const create = async (preset = 'moss') => {
+    const p = newProject('My new space', preset);
+    await storage.saveProject(p);
+    await storage.requestPersistence();
+    await refresh();
+    navigate(`/builder/${p.id}`);
+  };
+  const importFile = async (file: File) => {
+    await run(async () => {
+      const p = await importProject(file);
+      await refresh();
+      navigate(`/builder/${p.id}`);
+      notify('Backup imported as a new local project.');
+    });
+  };
+  const ensureConsent = async () => {
+    if (!account) throw new Error('Sign in with Discord to use optional cloud storage.');
+    if (account.consent) return account;
+    const days = server?.retention.normalDays || 7;
+    if (
+      !window.confirm(
+        `Cloud projects will automatically be deleted after ${days} days without editing activity. Locally saved and downloaded projects are unaffected. Cloud storage is optional, with ${account.limits.projects} projects and ${readableBytes(account.limits.assetBytes)} shared by all projects. Authorize cloud storage?`,
+      )
+    )
+      return;
+    const a = await api<Account>(
+      '/consent',
+      { method: 'POST', body: JSON.stringify({ accept: true }) },
+      account,
+    );
+    setAccount(a);
+    return a;
+  };
+  const editorId = path.startsWith('/builder/') ? path.split('/')[2] : undefined;
+  const selected = projects.find((p) => p.id === editorId);
+  const Link = ({
+    to,
+    children,
+    className = '',
+  }: {
+    to: string;
+    children: React.ReactNode;
+    className?: string;
+  }) => (
+    <a
+      className={className}
+      href={to}
+      onClick={(e) => {
+        if (!e.ctrlKey && !e.metaKey) {
+          e.preventDefault();
+          navigate(to);
+        }
+      }}
+    >
+      {children}
+    </a>
+  );
+  return (
+    <>
+      {!editorId && (
+        <header className="site-header">
+          <Link to="/" className="brand">
+            <span className="brand-symbol">
+              <Layers size={21} />
+            </span>
+            {server?.branding.name || branding.name}
+            <span className="beta">FREE & OPEN</span>
+          </Link>
+          <nav className={menu ? 'open' : ''}>
+            <Link to="/features">Features</Link>
+            <Link to="/templates">Templates</Link>
+            <Link to="/docs">
+              Self-hosting guide <ArrowUpRight size={13} />
+            </Link>
+          </nav>
+          <div className="header-actions">
+            <Link to="/dashboard" className="quiet">
+              {account ? 'My workspace' : 'My projects'}
+            </Link>
+            <Link to="/signin" className="button dark small">
+              {account ? 'Account' : 'Start building'} <ArrowUpRight size={15} />
+            </Link>
+            <button
+              className="icon-button mobile-menu"
+              aria-label="Toggle navigation"
+              onClick={() => setMenu(!menu)}
+            >
+              {menu ? <X /> : <Menu />}
+            </button>
+          </div>
+        </header>
+      )}
+      {message && (
+        <div className="notification" role="status">
+          <span>{message}</span>
+          <button aria-label="Dismiss notification" onClick={() => setMessage('')}>
+            <X size={16} />
+          </button>
+        </div>
+      )}
+      {busy && (
+        <div className="busy" role="status">
+          Working… Your local files stay on this device.
+        </div>
+      )}
+      {editorId ? (
+        selected ? (
+          <Suspense fallback={<div className="loading">Opening your studio…</div>}>
+            <Editor
+              key={selected.id}
+              initial={selected}
+              account={account}
+              notify={notify}
+              refreshAccount={refreshAccount}
+              ensureConsent={ensureConsent}
+              onBack={async () => {
+                await refresh();
+                navigate('/dashboard');
+              }}
+            />
+          </Suspense>
+        ) : (
+          <main className="document">
+            <h1>Opening your project</h1>
+            <p>
+              If this project isn’t in this browser, download it from your cloud workspace or import
+              a backup.
+            </p>
+            <button onClick={() => navigate('/dashboard')}>Open my projects</button>
+          </main>
+        )
+      ) : path === '/' ? (
+        <>
+          <main>
+            <section className="hero">
+              <div className="hero-copy">
+                <div className="eyebrow">
+                  <span className="live-dot" /> YOUR INTERNET, ON YOUR TERMS
+                </div>
+                <h1>
+                  Build it.
+                  <br />
+                  Download it.
+                  <br />
+                  <span className="serif">Own it.</span>
+                  <span className="asterisk">✳︎</span>
+                </h1>
+                <p>
+                  A home for your links, your work, your whole world.
+                  <br className="desktop-only" /> Make it yours. Take it anywhere. Keep it forever.
+                </p>
+                <div className="hero-actions">
+                  <button className="button dark" onClick={() => void run(() => create())}>
+                    Continue as Guest <ArrowUpRight size={19} />
+                  </button>
+                  <Link to="/templates" className="text-link">
+                    Explore templates <ArrowRight size={17} />
+                  </Link>
+                </div>
+                <div className="hero-footnote">
+                  <ShieldCheck size={15} /> No account needed <span>·</span> No paywalls{' '}
+                  <span>·</span> No strings
+                </div>
+              </div>
+              <div className="hero-visual">
+                <div className="visual-top">
+                  <span>
+                    <span className="live-dot" /> A SPACE THAT FEELS LIKE YOU
+                  </span>
+                  <span>01 — 03</span>
+                </div>
+                <div className="sample-wrap">
+                  <div className="sample-browser">
+                    <div className="browser-dots">
+                      <i />
+                      <i />
+                      <i />
+                    </div>
+                    <span>your-space / entirely yours</span>
+                    <ArrowUpRight size={12} />
+                  </div>
+                  <iframe
+                    title="Example personal website"
+                    className="hero-preview"
+                    sandbox="allow-scripts"
+                    srcDoc={
+                      renderProject(
+                        newProject('Sample'),
+                        {},
+                        true,
+                        document.querySelector<HTMLMetaElement>('meta[name=preview-nonce]')
+                          ?.content,
+                      ).html
+                    }
+                  />
+                </div>
+                <div className="floating-note">
+                  <span>↙</span> Make yourself at home.
+                </div>
+                <div className="ownership-label">
+                  <Download size={15} />
+                  <div>
+                    <strong>Every pixel is yours.</strong>
+                    <small>Export the code. Leave no trace.</small>
+                  </div>
+                  <Check size={17} />
+                </div>
+                <span className="visual-coordinate">PERSONAL SPACE, NO PERMISSION REQUIRED.</span>
+              </div>
+            </section>
+            <section className="promise-strip">
+              <span>BUILT FOR PEOPLE, NOT PLATFORMS</span>
+              <div>
+                <HardDrive size={18} /> Local by default
+              </div>
+              <div>
+                <Code2 size={18} /> Real source code
+              </div>
+              <div>
+                <Cloud size={18} /> Optional cloud sync
+              </div>
+              <div>
+                <Leaf size={18} /> Free, for good
+              </div>
+            </section>
+            <section className="section-heading">
+              <div className="eyebrow">A SMALL START. ENDLESS POSSIBILITIES.</div>
+              <div>
+                <h2>
+                  Your corner of the web,
+                  <br />
+                  <em>without the fine print.</em>
+                </h2>
+                <p>
+                  Start with something beautiful. <br />
+                  Make it something unmistakably you.
+                </p>
+              </div>
+            </section>
+            <div className="feature-grid">
+              <article>
+                <span className="feature-number">01 / CREATE</span>
+                <Layers />
+                <h3>
+                  A blank canvas.
+                  <br />A thousand possibilities.
+                </h3>
+                <p>
+                  Arrange sections, mix colors, add motion, and fine-tune the code. Every tool is
+                  free.
+                </p>
+                <Link to="/features">
+                  Meet your studio <ArrowUpRight size={16} />
+                </Link>
+              </article>
+              <article>
+                <span className="feature-number">02 / KEEP</span>
+                <HardDrive />
+                <h3>
+                  Your browser.
+                  <br />
+                  Your private workspace.
+                </h3>
+                <p>
+                  Work without an account. Projects and files live on your device, with optional
+                  cloud sync.
+                </p>
+                <Link to="/privacy">
+                  Our privacy promise <ArrowUpRight size={16} />
+                </Link>
+              </article>
+              <article>
+                <span className="feature-number">03 / GO</span>
+                <Download />
+                <h3>
+                  Take your site.
+                  <br />
+                  Leave the platform.
+                </h3>
+                <p>
+                  Download HTML, CSS, JavaScript, and every available asset. Host wherever feels
+                  like home.
+                </p>
+                <Link to="/docs">
+                  Find your next home <ArrowUpRight size={16} />
+                </Link>
+              </article>
+            </div>
+            <section className="template-section">
+              <div className="row">
+                <div>
+                  <div className="eyebrow">A FEW GOOD STARTING POINTS</div>
+                  <h2>
+                    Less blank page.
+                    <br />
+                    <em>More you.</em>
+                  </h2>
+                </div>
+                <Link to="/templates" className="text-link">
+                  All templates <ArrowUpRight size={16} />
+                </Link>
+              </div>
+              <TemplateGrid create={(preset) => void run(() => create(preset))} />
+            </section>
+            <section className="closing">
+              <span className="asterisk-static">✳︎</span>
+              <h2>
+                The internet could use
+                <br />
+                <em>a little more you.</em>
+              </h2>
+              <button className="button lime" onClick={() => void run(() => create())}>
+                Build your space <ArrowUpRight size={18} />
+              </button>
+              <p>Free tools. Real ownership. A fresh start.</p>
+            </section>
+          </main>
+        </>
+      ) : path === '/templates' ? (
+        <main className="page">
+          <div className="eyebrow">MAKE A LITTLE SPACE</div>
+          <h1>
+            A starting point,
+            <br />
+            <em>not a set of rules.</em>
+          </h1>
+          <p className="lede">Three original templates. Every detail is yours to change.</p>
+          <TemplateGrid create={(preset) => void run(() => create(preset))} />
+          <button
+            className="button outline"
+            onClick={() =>
+              void run(async () => {
+                const p = newProject('Blank canvas');
+                p.config.sections = [];
+                p.config.profile.name = 'Your name';
+                p.config.profile.bio = '';
+                await storage.saveProject(p);
+                await refresh();
+                navigate(`/builder/${p.id}`);
+              })
+            }
+          >
+            <Plus size={16} /> Start a blank canvas
+          </button>
+        </main>
+      ) : path === '/signin' ? (
+        <main className="signin page">
+          <div className="eyebrow">COME AS YOU ARE</div>
+          <h1>
+            Your space.
+            <br />
+            <em>Your choice.</em>
+          </h1>
+          <p className="lede">Everything you need to build is available without an account.</p>
+          <div className="signin-options">
+            <article>
+              <HardDrive size={28} />
+              <h2>Stay local.</h2>
+              <p>
+                Create, customize, and export. Your projects and media stay in this browser. No
+                sign-up. No uploads.
+              </p>
+              <button className="button dark" onClick={() => navigate('/dashboard')}>
+                Continue as Guest <ArrowUpRight size={18} />
+              </button>
+            </article>
+            <article>
+              <Cloud size={28} />
+              <h2>Bring it along.</h2>
+              <p>
+                Optional Discord sign-in adds cross-device storage: {server?.limits.projects || 3}{' '}
+                cloud projects and {readableBytes(server?.limits.assetBytes || 10485760)} for
+                assets. Cloud data expires after {server?.retention.normalDays || 7} days without
+                editing.
+              </p>
+              {account ? (
+                <button className="button outline" onClick={() => navigate('/account')}>
+                  Account settings <ArrowRight size={16} />
+                </button>
+              ) : server?.discord ? (
+                <a className="button outline" href="/api/auth/discord">
+                  Sign in with Discord <ArrowUpRight size={18} />
+                </a>
+              ) : (
+                <p className="inline-notice">
+                  Discord cloud sync isn’t configured on this instance. The complete local builder
+                  is available.
+                </p>
+              )}
+            </article>
+          </div>
+          <p className="fine-print">
+            Local storage can be lost when browser data is cleared, private browsing ends, or the
+            browser evicts it. Download regular ZIP backups.
+          </p>
+        </main>
+      ) : path === '/dashboard' ? (
+        <main className="page dashboard">
+          <div className="row">
+            <div>
+              <div className="eyebrow">YOUR OWN LITTLE INTERNET</div>
+              <h1>
+                My workspace<span className="title-dot">.</span>
+              </h1>
+              <p className="lede">Pick up where you left off. Everything starts here.</p>
+            </div>
+            <div className="actions">
+              <label className="button outline">
+                <Upload size={16} /> Import backup
+                <input
+                  type="file"
+                  accept=".zip"
+                  hidden
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void importFile(f);
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+              <button className="button dark" onClick={() => void run(() => create())}>
+                <Plus size={17} /> New project
+              </button>
+            </div>
+          </div>
+          {storageWarning && (
+            <div className="storage-banner">
+              <HardDrive size={21} />
+              <div>
+                <strong>Saved here. Backed up by you.</strong>
+                <p>
+                  Projects live in this browser. Clearing browser data, private browsing, or storage
+                  eviction can remove them. Download regular ZIP backups.
+                </p>
+              </div>
+              <button
+                className="icon-button"
+                aria-label="Dismiss storage notice"
+                onClick={() => {
+                  setStorageWarning(false);
+                  void storage.setPreference('storage-warning-dismissed', true);
+                }}
+              >
+                <X size={16} />
+              </button>
+            </div>
+          )}
+          <div className="row workspace-label">
+            <h2>
+              <HardDrive size={18} /> On this device{' '}
+              <span className="count">{projects.length}</span>
+            </h2>
+            <span className="subtle">PRIVATE · LOCAL AUTOSAVE</span>
+          </div>
+          <div className="project-grid">
+            {projects.map((p) => (
+              <article className="project-tile" key={p.id}>
+                <button
+                  className="project-image"
+                  aria-label={`Edit ${p.title}`}
+                  onClick={() => navigate(`/builder/${p.id}`)}
+                  style={{
+                    background: `linear-gradient(135deg,${p.config.background.color},${p.config.background.color2})`,
+                  }}
+                >
+                  <div
+                    style={{
+                      background: p.config.layout.cardColor,
+                      color: p.config.typography.color,
+                      borderRadius: Math.min(p.config.layout.radius, 20),
+                    }}
+                  >
+                    <span className="mini-avatar">{p.config.profile.name[0]}</span>
+                    <strong>{p.config.profile.name}</strong>
+                    <span>{p.config.profile.bio.slice(0, 55)}</span>
+                    <i />
+                    <i />
+                  </div>
+                  <span className="edit-overlay">
+                    Open studio <ArrowUpRight size={15} />
+                  </span>
+                </button>
+                <div className="project-info">
+                  <h3>{p.title}</h3>
+                  <p>
+                    {new Date(p.updatedAt).toLocaleDateString()}{' '}
+                    <span>· {p.cloud ? 'Cloud linked' : 'Local only'}</span>
+                  </p>
+                  <div className="tile-actions">
+                    <button onClick={() => navigate(`/builder/${p.id}`)}>
+                      Edit <ArrowUpRight size={13} />
+                    </button>
+                    <button
+                      title="Download website ZIP"
+                      aria-label={`Export ${p.title}`}
+                      onClick={() => void run(() => safeExport(p))}
+                    >
+                      <Download size={16} />
+                    </button>
+                    <button
+                      title="Duplicate project"
+                      aria-label={`Duplicate ${p.title}`}
+                      onClick={() =>
+                        void run(async () => {
+                          await storage.cloneProject(p);
+                          await refresh();
+                        })
+                      }
+                    >
+                      <Copy size={15} />
+                    </button>
+                    <button
+                      title="Rename project"
+                      aria-label={`Rename ${p.title}`}
+                      onClick={() =>
+                        void run(async () => {
+                          const title = window.prompt('Project name', p.title);
+                          if (title?.trim()) {
+                            await storage.saveProject({
+                              ...p,
+                              title: title.trim().slice(0, 100),
+                              updatedAt: new Date().toISOString(),
+                            });
+                            await refresh();
+                          }
+                        })
+                      }
+                    >
+                      <Settings size={15} />
+                    </button>
+                    <button
+                      title="Delete local project"
+                      aria-label={`Delete local ${p.title}`}
+                      onClick={() => {
+                        if (
+                          window.confirm(
+                            'Delete this project and its files from this device? Cloud copies and downloaded backups are separate.',
+                          )
+                        )
+                          void run(async () => {
+                            await storage.deleteProject(p.id);
+                            await refresh();
+                          });
+                      }}
+                    >
+                      <Trash2 size={15} />
+                    </button>
+                  </div>
+                </div>
+              </article>
+            ))}
+            <button className="new-project-tile" onClick={() => void run(() => create())}>
+              <Plus size={28} />
+              <strong>Room for another idea.</strong>
+              <span>Create a local project</span>
+            </button>
+          </div>
+          <div className="cloud-panel">
+            <div className="row">
+              <h2>
+                <Cloud size={20} /> Cloud workspace
+              </h2>
+              <Link to="/account" className="text-link">
+                {account ? 'Manage storage' : 'About optional sync'} <ChevronRight size={15} />
+              </Link>
+            </div>
+            {account ? (
+              <>
+                <CloudSummary account={account} />
+                <div className="cloud-projects">
+                  {account.projects.map((p) => (
+                    <div key={p.id}>
+                      <span>
+                        <strong>{p.title}</strong>
+                        <small>
+                          Revision {p.revision} · {new Date(p.updatedAt).toLocaleString()}
+                        </small>
+                      </span>
+                      <button
+                        className="button outline small"
+                        onClick={() =>
+                          void run(async () => {
+                            const local = await pullProject(p.id, account);
+                            await refresh();
+                            navigate(`/builder/${local.id}`);
+                            notify(
+                              'Cloud version downloaded. Any previous local version was kept as a separate copy.',
+                            );
+                          })
+                        }
+                      >
+                        <Download size={14} /> Open on this device
+                      </button>
+                    </div>
+                  ))}
+                </div>
+                <p className="fine-print">
+                  Saving to cloud is always explicit. Existing local projects are never uploaded
+                  automatically. Use “Sync to cloud” in a project to opt in.
+                </p>
+              </>
+            ) : (
+              <p>
+                Sign in to carry up to {server?.limits.projects || 3} projects between devices. Your
+                local projects are unlimited.{' '}
+                <Link to="/signin">
+                  Explore optional sign-in <ArrowUpRight size={13} />
+                </Link>
+              </p>
+            )}
+          </div>
+        </main>
+      ) : path === '/account' ? (
+        <main className="page account">
+          <div className="eyebrow">ONLY WHAT YOU NEED</div>
+          <h1>
+            Account & storage<span className="title-dot">.</span>
+          </h1>
+          {account ? (
+            <>
+              <div className="row">
+                <p className="lede">Signed in as {account.name}</p>
+                <button
+                  className="button outline small"
+                  onClick={() =>
+                    void run(async () => {
+                      await api('/logout', { method: 'POST' }, account);
+                      setAccount(undefined);
+                      notify('Signed out. Local projects are still here.');
+                    })
+                  }
+                >
+                  <LogOut size={14} /> Sign out
+                </button>
+              </div>
+              <CloudSummary account={account} />
+              <section className="settings-card">
+                <h2>Extended Retention</h2>
+                <p>
+                  Protect your workspace for {server?.retention.vacationDays || 21} days. Returning
+                  in the final 72 hours schedules a normal {server?.retention.normalDays || 7}-day
+                  cycle after protection ends, once. Edits during protection don’t restart it.
+                </p>
+                <p>
+                  Next eligible:{' '}
+                  {account.retention.nextVacationAt
+                    ? new Date(account.retention.nextVacationAt).toLocaleString()
+                    : 'Available now'}
+                </p>
+                <button
+                  className="button dark small"
+                  disabled={
+                    !account.active ||
+                    !!(
+                      account.retention.nextVacationAt &&
+                      Date.now() < account.retention.nextVacationAt
+                    )
+                  }
+                  onClick={() =>
+                    void run(async () => {
+                      setAccount(await api<Account>('/vacation', { method: 'POST' }, account));
+                      notify('Extended Retention activated using the server clock.');
+                    })
+                  }
+                >
+                  Activate Extended Retention <ArrowUpRight size={15} />
+                </button>
+              </section>
+              <section className="settings-card">
+                <h2>Synchronized files</h2>
+                <p>
+                  Removing a cloud file frees quota and preserves copies on your devices. Other
+                  devices may show an unavailable placeholder.
+                </p>
+                {account.assets.map((a) => (
+                  <div className="asset-row" key={a.id}>
+                    <span>
+                      <strong>{a.name}</strong>
+                      <small>
+                        {readableBytes(a.size)} ·{' '}
+                        {a.ready ? 'Synced to cloud' : 'Synchronization pending'}
+                      </small>
+                    </span>
+                    <button
+                      className="icon-button"
+                      aria-label={`Remove cloud ${a.name}`}
+                      onClick={() => {
+                        if (
+                          window.confirm(
+                            `Remove ${a.name} from cloud storage? Local copies stay on their devices.`,
+                          )
+                        )
+                          void run(async () => {
+                            await api(
+                              `/assets/${a.id}`,
+                              {
+                                method: 'DELETE',
+                                headers: { 'x-workspace-generation': account.generation },
+                              },
+                              account,
+                            );
+                            await refreshAccount();
+                          });
+                      }}
+                    >
+                      <Trash2 size={16} />
+                    </button>
+                  </div>
+                ))}
+              </section>
+              <section className="settings-card">
+                <h2>Cloud projects</h2>
+                {account.projects.map((p) => (
+                  <div className="asset-row" key={p.id}>
+                    <span>{p.title}</span>
+                    <button
+                      className="button outline small"
+                      onClick={() => {
+                        if (
+                          window.confirm(
+                            `Delete cloud project “${p.title}” and files synchronized through it? Local projects and backups remain untouched.`,
+                          )
+                        )
+                          void run(async () => {
+                            await api(
+                              `/projects/${p.id}`,
+                              {
+                                method: 'DELETE',
+                                headers: {
+                                  'x-workspace-generation': account.generation,
+                                  'x-project-revision': String(p.revision),
+                                },
+                              },
+                              account,
+                            );
+                            await refreshAccount();
+                          });
+                      }}
+                    >
+                      Delete cloud copy
+                    </button>
+                  </div>
+                ))}
+              </section>
+              <section className="settings-card danger">
+                <h2>Delete account</h2>
+                <p>
+                  Removes your active account, sessions, cloud projects, and cloud files. Local
+                  projects and downloaded backups are separate. Server backup copies follow the
+                  instance operator’s backup policy.
+                </p>
+                <button
+                  className="button outline small"
+                  onClick={() => {
+                    if (
+                      window.confirm(
+                        'Permanently delete your account and all active cloud content?',
+                      )
+                    )
+                      void run(async () => {
+                        await api('/account', { method: 'DELETE' }, account);
+                        setAccount(undefined);
+                        notify('Account and active cloud data deleted. Local projects are safe.');
+                      });
+                  }}
+                >
+                  Delete account and cloud data
+                </button>
+              </section>
+            </>
+          ) : (
+            <>
+              <p className="lede">
+                Accounts are optional. Sign in with Discord to enable cloud storage.
+              </p>
+              <button className="button dark" onClick={() => navigate('/signin')}>
+                Sign-in options <ArrowUpRight size={16} />
+              </button>
+            </>
+          )}
+        </main>
+      ) : (
+        <DocumentPage path={path} Link={Link} create={() => void run(() => create())} />
+      )}
+      {!editorId && (
+        <footer className="site-footer">
+          <div>
+            <Link to="/" className="brand">
+              <Layers size={21} />
+              {server?.branding.name || branding.name}
+            </Link>
+            <p>
+              A little corner of the internet.
+              <br />
+              Entirely yours.
+            </p>
+          </div>
+          <div>
+            <Link to="/features">Features</Link>
+            <Link to="/templates">Templates</Link>
+            <Link to="/dashboard">Your projects</Link>
+          </div>
+          <div>
+            <Link to="/docs">Self-hosting</Link>
+            <Link to="/docs/import-export">Import & export</Link>
+            <Link to="/faq">Questions & answers</Link>
+          </div>
+          <div>
+            <Link to="/privacy">Privacy</Link>
+            <Link to="/availability">Service availability</Link>
+            <a href="https://github.com/ziggy-mc/websitebuilder" target="_blank" rel="noreferrer">
+              Source code <ExternalLink size={12} />
+            </a>
+          </div>
+          <div className="footer-bottom">
+            <span>Built for ownership. Designed for everyone.</span>
+            <span>NO ADS. NO TRACKING. JUST YOU.</span>
+          </div>
+        </footer>
+      )}
+    </>
+  );
+}
+function TemplateGrid({ create }: { create: (preset: string) => void }) {
+  return (
+    <div className="template-grid">
+      {templates.map((t, i) => (
+        <button className="template-tile" key={t.id} onClick={() => create(t.id)}>
+          <div className="template-preview" style={{ background: t.color }}>
+            <div className={`template-mini ${t.id}`}>
+              <span className="mini-avatar">{['a.', 'M', 'jn'][i]}</span>
+              <h3>{['Alex Morgan', 'Mira Santos', 'Jamie North'][i]}</h3>
+              <p>
+                {
+                  [
+                    'Designing a slower, softer internet.',
+                    'Creative work. After dark.',
+                    'Writing things down. Looking up.',
+                  ][i]
+                }
+              </p>
+              <i>
+                Selected work <ArrowUpRight size={10} />
+              </i>
+              <i>
+                Find me elsewhere <ArrowUpRight size={10} />
+              </i>
+            </div>
+            <span className="template-use">
+              Make it yours <ArrowUpRight size={14} />
+            </span>
+          </div>
+          <div className="row">
+            <span>
+              <strong>{t.title}</strong>
+              <small>{t.category}</small>
+            </span>
+            <ArrowUpRight size={19} />
+          </div>
+        </button>
+      ))}
+    </div>
+  );
+}
+function CloudSummary({ account: a }: { account: Account }) {
+  const remaining = Math.max(0, Math.ceil((a.retention.expiresAt - Date.now()) / 86400000));
+  return (
+    <div className="cloud-summary">
+      <div>
+        <strong>
+          Cloud storage: {readableBytes(a.usedBytes)} / {readableBytes(a.limits.assetBytes)}
+        </strong>
+        <progress value={a.usedBytes} max={a.limits.assetBytes} />
+        <small>
+          {a.projects.length} / {a.limits.projects} cloud projects
+        </small>
+      </div>
+      <div>
+        <strong>
+          {a.active
+            ? `${remaining} day${remaining === 1 ? '' : 's'} remaining`
+            : 'No active cloud workspace'}
+        </strong>
+        <small>
+          {a.active
+            ? `Expires ${new Date(a.retention.expiresAt).toLocaleString()}`
+            : 'Save a project to start your cloud workspace.'}
+        </small>
+        {a.retention.vacationEnd && Date.now() < a.retention.vacationEnd && (
+          <small>Protected until {new Date(a.retention.vacationEnd).toLocaleString()}</small>
+        )}
+      </div>
+    </div>
+  );
+}
+function DocumentPage({
+  path,
+  Link,
+  create,
+}: {
+  path: string;
+  Link: React.ComponentType<{ to: string; children: React.ReactNode; className?: string }>;
+  create: () => void;
+}) {
+  const pages: Record<
+    string,
+    { eyebrow: string; title: string; intro: string; sections: [string, React.ReactNode][] }
+  > = {
+    '/features': {
+      eyebrow: 'EVERY TOOL. EVERYONE.',
+      title: 'A full studio, freely yours.',
+      intro:
+        'Build a personal profile, a portfolio, a bio-link page, or a home for your next idea.',
+      sections: [
+        [
+          'Shape your space',
+          'Customize profiles, banners, backgrounds, gradients, images and video, typography, glass cards, borders, layouts, and motion. Arrange text, links, galleries, portfolios, skills, contact details, audio players, and embedded media.',
+        ],
+        [
+          'Go a little deeper',
+          'Edit custom HTML, CSS, and JavaScript in a syntax-highlighted editor. Preview code in an opaque-origin sandbox with no access to builder sessions or APIs. The same renderer produces your preview and your exported website.',
+        ],
+        [
+          'Build locally. Sync optionally.',
+          'Local projects and media autosave in IndexedDB. A cached application works offline after its first successful production load. Optional Discord sign-in adds a small private cloud workspace. No AI generation, accounts, ads, or payment are needed to build and export.',
+        ],
+        [
+          'Export everything',
+          'Download ordinary HTML, CSS, JavaScript, available assets, a reimportable project, and optional dependency-free Node server scripts. Remove or replace the footer for free.',
+        ],
+      ],
+    },
+    '/docs': {
+      eyebrow: 'TAKE IT ANYWHERE',
+      title: 'A website without a landlord.',
+      intro: 'Your exported site is ordinary files. Keep them, change them, host them anywhere.',
+      sections: [
+        [
+          '1. Download your website',
+          'In the studio, choose Export ZIP. The archive includes index.html, css/style.css, js/script.js, assets, project.json, and optional server scripts. Missing assets are listed before export. Keep regular backups.',
+        ],
+        [
+          '2. Choose static hosting',
+          'Upload index.html, css/, js/, and assets/ to GitHub Pages or any static host. For GitHub Pages, put the files at the repository root and enable Settings → Pages for that branch. Nginx and Apache can serve the directory directly; no Node.js or build process is required.',
+        ],
+        [
+          '3. Preview on your computer',
+          'Extract the ZIP. With Node.js 22 or newer installed, double-click start-windows.bat on Windows, or run sh start-linux.sh / sh start-macos.sh in a terminal. Visit http://127.0.0.1:3000. The server binds to localhost. PORT changes the port; HOST=0.0.0.0 intentionally exposes it on a network.',
+        ],
+        [
+          '4. Operate a public server',
+          'Use HTTPS and a reverse proxy for a public site. The included PM2 file runs the optional Node server. Its Dockerfile can be built with docker build -t my-site . and run with docker run -p 127.0.0.1:3000:3000 my-site. Read the repository deployment guide for the builder itself.',
+        ],
+        [
+          'Keep editing',
+          <>
+            Import your ZIP to restore every setting and available asset.{' '}
+            <Link to="/docs/import-export">
+              Read the import and export guide <ArrowUpRight size={14} />
+            </Link>
+          </>,
+        ],
+      ],
+    },
+    '/docs/import-export': {
+      eyebrow: 'YOUR FILES, FULL CIRCLE',
+      title: 'Back up. Bring back. Begin again.',
+      intro: 'ZIP exports are both standalone websites and editable project backups.',
+      sections: [
+        [
+          'What is included',
+          'The generated website, your custom source code, every locally available asset, and project.json. Local-only assets are included even if cloud storage is full. No temporary blob URL, authenticated asset URL, or builder API is embedded in the generated base website.',
+        ],
+        [
+          'Restore a project',
+          'Choose Import backup on the dashboard. Importing creates a new local project and never overwrites an existing one. Cloud upload remains optional. Archives are validated for project schema, paths, file signatures, file count, and decompression limits.',
+        ],
+        [
+          'Files from another device',
+          'A cloud project may reference media that only exists on its original device. It appears as unavailable here. Re-upload the original file from the Assets panel, download it on the original device, or export with a clear warning. Missing references are preserved.',
+        ],
+        [
+          'Remote media',
+          'YouTube and Spotify embeds and external links deliberately depend on those services. Custom code can add remote dependencies too. These are your choices; the generated base website has no builder callbacks.',
+        ],
+      ],
+    },
+    '/privacy': {
+      eyebrow: 'LESS DATA. MORE YOU.',
+      title: 'Private by design.',
+      intro: 'Your creativity doesn’t need to become someone else’s dataset.',
+      sections: [
+        [
+          'Guest projects never upload',
+          'Project settings, custom code, media, thumbnails represented by project previews, and editor preferences are stored in your browser using IndexedDB. Guest create, edit, preview, import, and export happen on-device. Browser data can be lost. Download regular backups.',
+        ],
+        [
+          'Optional cloud storage',
+          'Discord sign-in requests only identify. We store a Discord account identifier, display name, hashed expiring sessions, and the cloud content you explicitly choose to save. Discord tokens are discarded after sign-in and revocation is attempted. We do not request email, friends, guilds, messages, or connections.',
+        ],
+        [
+          'Automatic deletion',
+          'Cloud workspaces expire after seven days without meaningful edits by default. Views, normal sign-ins, previews, exports, polling, and unchanged saves do not reset the timer. Extended Retention protects for 21 days. A deliberate return in the final 72 hours adds one normal seven-day cycle after protection ends. Next activation is 35 days after activation. Instance operators can configure quotas and periods; account settings show authoritative timestamps.',
+        ],
+        [
+          'What deletion means',
+          'Cloud expiry and deletion remove active cloud documents and files without touching local projects or downloaded backups. Expired assets cannot be fetched even before the cleanup worker runs. Minimal account and cooldown metadata remains until account deletion. Operator-managed backups may retain old data until backup expiry; consult your operator’s policy. We do not promise immediate erasure from backups.',
+        ],
+        [
+          'No surveillance',
+          'There are no advertising trackers, fingerprinting scripts, third-party analytics, mandatory branding, or AI generators. Hosting infrastructure and the operator may keep access/security logs. Optional third-party media loads in your exported site when you add it.',
+        ],
+      ],
+    },
+    '/availability': {
+      eyebrow: 'AN HONEST AGREEMENT',
+      title: 'Yours, even when we’re offline.',
+      intro:
+        'This service is provided as-is and as available, without a guaranteed uptime or service-level agreement.',
+      sections: [
+        [
+          'Local work keeps going',
+          'After a successful production load has cached the application, guest projects can be edited and exported offline. Let the initial cache finish and download backups. Private browsing or browser storage removal can erase local work and the application cache.',
+        ],
+        [
+          'Cloud is a convenience',
+          'Cloud sync requires a working network, the instance API, MongoDB, storage, and Discord for new sign-ins. The builder does not publicly host user websites. Export and self-host them.',
+        ],
+        [
+          'Your website is independent',
+          'Exported files keep working without this service. Keep your ZIP files somewhere safe. Optional external embeds and custom-code dependencies rely on their respective services.',
+        ],
+        [
+          'Operate your own instance',
+          'The complete application source and deployment documentation are in the repository. Configure your own branding, Discord application, MongoDB, filesystem storage, and HTTPS reverse proxy.',
+        ],
+      ],
+    },
+    '/faq': {
+      eyebrow: 'GOOD QUESTIONS',
+      title: 'A few things to know.',
+      intro: 'No fine print, just practical answers.',
+      sections: [
+        [
+          'Is it actually free?',
+          'Yes. No subscriptions, premium customization, advertisements, or payment features. Cloud storage has reasonable configurable quotas; local creation and export remain available when it fills.',
+        ],
+        [
+          'Do I need an account?',
+          'No. Choose Continue as Guest. All editing tools, media, templates, imports, and ZIP exports work locally. Discord sign-in only enables optional cloud synchronization.',
+        ],
+        [
+          'Can I remove the footer?',
+          'Yes. In the studio, open Design → Footer. Disable it, replace the text, or add your own copyright notice and link. It stays removed in exports.',
+        ],
+        [
+          'What happens when cloud storage fills?',
+          'Files are saved locally first. Files that don’t fit stay on the current device. Status labels show what is synchronized. Remove cloud files to free room and manually synchronize local files later.',
+        ],
+        [
+          'Why are some assets missing?',
+          'They may have remained on another device or their cloud copy was removed. References remain in the project. Re-upload the original file in Assets to restore it.',
+        ],
+        [
+          'Can I write my own code?',
+          'Yes. The optional source editor supports HTML, CSS, and JavaScript with syntax highlighting and validation. Custom code runs in a sandboxed preview; exported source is yours to change freely.',
+        ],
+        [
+          'Can I keep cloud data while away?',
+          'Activate Extended Retention in account settings for a fixed protected period. Exact expiry and eligibility dates are displayed. Normal login alone doesn’t restart retention.',
+        ],
+      ],
+    },
+  };
+  const p = pages[path];
+  if (!p)
+    return (
+      <main className="document">
+        <h1>This page wandered off.</h1>
+        <Link to="/">
+          Back to the beginning <ArrowRight size={16} />
+        </Link>
+      </main>
+    );
+  return (
+    <main className="document">
+      <div className="eyebrow">{p.eyebrow}</div>
+      <h1>{p.title}</h1>
+      <p className="lede">{p.intro}</p>
+      {p.sections.map(([title, body]) => (
+        <section key={title}>
+          <h2>{title}</h2>
+          <p>{body}</p>
+        </section>
+      ))}
+      <button className="button dark" onClick={create}>
+        Continue as Guest <ArrowUpRight size={17} />
+      </button>
+    </main>
+  );
+}
+createRoot(document.getElementById('root')!).render(
+  <React.StrictMode>
+    <Boundary>
+      <App />
+    </Boundary>
+  </React.StrictMode>,
+);

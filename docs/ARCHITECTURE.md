@@ -1,0 +1,40 @@
+# Architecture and security boundaries
+
+## Modules
+
+- `apps/web`: React/TypeScript/Vite SPA; lazy editor and source editor; IndexedDB persistence; ZIP import/export; optional explicit cloud sync.
+- `packages/shared`: versioned Zod schemas, original templates, portable website renderer, standalone server source, pure retention state machine, central branding.
+- `apps/api`: Express/TypeScript API; MongoDB store and CAS mutations; Discord OAuth; sessions; filesystem assets; retention worker.
+- `scripts`: interactive setup and minimal aggregate maintenance commands.
+
+No microservices, payment infrastructure, public user-site hosting, or AI generation are required. MongoDB and the filesystem can run on the same home server. The account document embeds bounded project configurations and asset metadata. MongoDB compare-and-swap on the account's version serializes quota reservation, revisions, retention, and generation changes without needing multi-document transactions. Project documents are individually size-limited and aggregate configured document size is bounded below MongoDB's 16 MiB limit.
+
+## File lifecycle
+
+1. Browser verifies supported types and stores a Blob before optional synchronization.
+2. API authenticates the session, checks Origin/CSRF, validates UUID/name/type, limits actual body bytes, and verifies magic bytes plus extension. No client-submitted account ID, MIME, usage, or retention timestamp is authoritative.
+3. File is written to a private temporary path. An atomic account mutation reserves its full size. Concurrent reservations cannot exceed the shared quota.
+4. File is renamed atomically into the account/generation namespace, then marked ready. Only ready assets in a live authorized workspace can be delivered. Failed writes roll back the reservation.
+5. Cleanup rotates expired generations and clears metadata first, then removes their files. Orphan collection handles crash remnants and pending reservations after a grace period. No public filesystem alias exists.
+
+Uploads are immutable by ID in cloud storage. Local replacement retains its stable reference; remove the old cloud file explicitly before synchronizing that replacement. A file shared by duplicated project manifests is retained when another referencing cloud project remains. Removing a synchronized file explicitly can produce placeholders in any referencing project; it never deletes local blobs.
+
+## Preview and custom code
+
+Visual settings are escaped and validated. The only raw HTML/CSS/JS is the explicitly selected advanced source. The preview iframe uses **`sandbox="allow-scripts"` without `allow-same-origin`**, giving it an opaque origin. Its CSP blocks API/network fetches, forms, and base changes. Media/fonts use in-document data URLs. Supported external media frames are restricted to YouTube's privacy embed host and Spotify. Builder CSP also constrains source loading.
+
+The parent accepts only bounded text error reports from the current iframe's WindowProxy and null origin. Messages cannot mutate projects, trigger API calls, or reveal credentials. The sandbox disallows top navigation and popups. The exported website is intentionally unrestricted source owned by its author; preview navigation/network restrictions are documented and do not add callbacks or hidden restrictions to exports.
+
+The iframe is a browser isolation boundary, not an operating-system resource quota. User-authored infinite loops can still make a tab unresponsive. Close/reopen the tab and reset source if necessary. Deploy a separate origin for untrusted public previews if adding public sharing later. There is no public sharing endpoint in this application.
+
+## Import trust boundary
+
+The ZIP is untrusted. Entries must have safe relative paths with no dot segments, hidden files, drive prefixes, backslashes, nulls, or duplicates. Streaming decompression checks both advertised and actual lengths, total bytes, per-entry bytes, and file count. A validated versioned project manifest determines which asset files may be restored. Magic bytes, extension, size, and MIME must match. Imports never execute archive HTML/JS/server files in the builder origin, and always get a fresh project ID.
+
+## Authentication and data minimization
+
+Discord is the only identity provider; there is no password database. Scopes are `identify` only. Random OAuth state is signed in a short-lived HttpOnly cookie and checked before token exchange. Access/refresh tokens are not persisted. Sessions have fixed expiry, cryptographic random tokens, hashes in MongoDB, and CSRF tokens. Account identifiers come from sessions rather than input. API responses do not expose another account's data. Production rejects HTTP APP_URLs and missing/short secrets.
+
+Cloud workspaces expire on reads and on worker scans. Generation tokens stop stale clients from recreating expired workspaces. CAS revision checks preserve conflicting cloud content. Local copies are never deleted by cloud APIs. A deliberate user request is required to activate extended protection or transition in its final window; background `/me` requests do not do either.
+
+No advertising, analytics, fingerprinting, mandatory branding, or external platform dependencies are embedded in base exports. Optional user-added remote links/embeds/code are documented. Hosting provider/Discord logs and operator backups are governed by their policies. See BACKUPS.md for deletion semantics.
