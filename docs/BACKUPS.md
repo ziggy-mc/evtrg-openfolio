@@ -8,14 +8,14 @@ For restoration, stop writers, restore the matched database dump using `mongores
 
 Deletion distinctions:
 
-| User action            | Effect                                                                                                            |
-| ---------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| Delete local project   | Removes that project's local configuration and blobs on this browser only                                         |
-| Remove local file      | Removes that browser's blob; manifest references and cloud copies remain                                          |
-| Forget asset reference | Removes the project manifest entry, without deleting cloud data                                                   |
-| Delete cloud file      | Removes the active synchronized copy and frees quota; local blobs remain                                          |
-| Delete cloud project   | Removes active configuration and files no longer referenced by another cloud project; local copies/backups remain |
-| Workspace expiry       | Removes active cloud configurations/files, rotates generation, retains minimal identity/cooldown metadata         |
-| Delete account         | Removes active account/session/project/file data; local copies and user backups remain                            |
+| User action               | Effect                                                                                                                      |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| Delete local project      | Removes that project's local configuration and blobs on this browser only                                                   |
+| Remove from component     | Clears only the selected component reference; keeps the local file, other references, and cloud copies                      |
+| Delete asset from project | Clears all references, removes the manifest entry/blob atomically, records a tombstone; optional shared-safe cloud deletion |
+| Delete cloud file         | Removes the active synchronized copy and frees quota; local blobs remain                                                    |
+| Delete cloud project      | Removes active configuration and files no longer referenced by another cloud project; local copies/backups remain           |
+| Workspace expiry          | Removes active cloud configurations/files, rotates generation, retains minimal identity/cooldown metadata                   |
+| Delete account            | Removes active account/session/project/file data; local copies and user backups remain                                      |
 
 Application-managed deletion removes active cloud records and files; it does not claim immediate erasure from operator-managed backups, provider snapshots, disks, caches outside the application, or already downloaded copies. Publish a concrete backup retention period for your instance and implement expiry of backup archives yourself. The application does not create server backups automatically. Do not advertise stronger erasure guarantees than your backup practice supports.

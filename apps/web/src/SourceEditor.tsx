@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
+import { preference, setPreference } from './storage';
 import CodeMirror from '@uiw/react-codemirror';
 import { html } from '@codemirror/lang-html';
 import { css } from '@codemirror/lang-css';
@@ -22,13 +23,18 @@ const syntaxCheck = linter((view) => {
   return diagnostics;
 });
 export default function SourceEditor({
+  projectId,
   code,
   onChange,
 }: {
+  projectId: string;
   code: Config['code'];
   onChange: (type: keyof Config['code'], value: string) => void;
 }) {
   const [tab, setTab] = useState<keyof Config['code']>('html');
+  useEffect(() => {
+    void preference<keyof Config['code']>(`source-tab:${projectId}`, 'html').then(setTab);
+  }, [projectId]);
   return (
     <div className="source-editor">
       <p className="inline-notice">
@@ -37,12 +43,20 @@ export default function SourceEditor({
       </p>
       <div className="segmented">
         {(['html', 'css', 'js'] as const).map((t) => (
-          <button key={t} className={tab === t ? 'active' : ''} onClick={() => setTab(t)}>
+          <button
+            key={t}
+            className={tab === t ? 'active' : ''}
+            onClick={() => {
+              setTab(t);
+              void setPreference(`source-tab:${projectId}`, t);
+            }}
+          >
             {t.toUpperCase()}
           </button>
         ))}
       </div>
       <CodeMirror
+        theme="dark"
         aria-label={`Custom ${tab.toUpperCase()} source`}
         value={code[tab]}
         height="370px"

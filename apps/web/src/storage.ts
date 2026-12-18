@@ -1,4 +1,5 @@
 import { openDB, type DBSchema } from 'idb';
+import { applyAssetTombstones, removeAssetReferences } from '../../../packages/shared/src/assets';
 import { type LocalProject, type AssetMeta, newId } from '../../../packages/shared/src/schema';
 export type AssetStatus = 'local' | 'synced' | 'pending' | 'failed' | 'missing';
 export type LocalAsset = {
@@ -55,14 +56,18 @@ export async function cloneProject(project: LocalProject, title = `${project.tit
   const p: LocalProject = {
     ...structuredClone(project),
     id: newId(),
-    title,
+    title: title.trim().slice(0, 100) || 'Untitled space',
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
     cloud: undefined,
   };
   const assets = await getAssets(project.id);
   await saveProject(p);
-  for (const a of assets)
+  for (const a of assets.filter(
+    (a) =>
+      project.assets.some((m) => m.id === a.meta.id) &&
+      !project.deletedAssetIds?.includes(a.meta.id),
+  ))
     await saveAsset({
       ...a,
       key: `${p.id}:${a.meta.id}`,
@@ -78,7 +83,12 @@ export async function requestPersistence() {
 export async function previewAssets(p: LocalProject) {
   const map: Record<string, string> = {};
   for (const a of await getAssets(p.id)) {
-    if (a.blob) map[a.meta.id] = await blobDataUrl(a.blob);
+    if (
+      a.blob &&
+      p.assets.some((m) => m.id === a.meta.id) &&
+      !p.deletedAssetIds?.includes(a.meta.id)
+    )
+      map[a.meta.id] = await blobDataUrl(a.blob);
   }
   return map;
 }
@@ -96,4 +106,65 @@ export async function fingerprint(blob: Blob) {
     new Uint8Array(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer())),
     (b) => b.toString(16).padStart(2, '0'),
   ).join('');
+}
+
+export async function deleteProjectAsset(project: LocalProject, id: string) {
+  const next = removeAssetReferences(project, id);
+  next.updatedAt = new Date().toISOString();
+  const database = await db;
+  const tx = database.transaction(['projects', 'assets'], 'readwrite');
+  await tx.objectStore('projects').put(next);
+  await tx.objectStore('assets').delete(`${project.id}:${id}`);
+  await tx.done;
+  return next;
+}
+
+// Update metadata only when the file still belongs to this project. A late network
+// response must never recreate a deleted blob or mark a newer replacement as synced.
+export async function updateAssetStatus(
+  projectId: string,
+  id: string,
+  hash: string,
+  status: AssetStatus,
+) {
+  const database = await db;
+  const tx = database.transaction(['projects', 'assets'], 'readwrite');
+  const project = await tx.objectStore('projects').get(projectId);
+  const current = await tx.objectStore('assets').get(`${projectId}:${id}`);
+  if (
+    !project ||
+    !current ||
+    project.deletedAssetIds?.includes(id) ||
+    !project.assets.some((a) => a.id === id) ||
+    (current.hash && current.hash !== hash)
+  ) {
+    await tx.done;
+    return false;
+  }
+  await tx.objectStore('assets').put({ ...current, status, hash });
+  await tx.done;
+  return true;
+}
+export async function mergeCloudRevision(
+  snapshot: LocalProject,
+  cloud: NonNullable<LocalProject['cloud']>,
+) {
+  const database = await db;
+  const tx = database.transaction('projects', 'readwrite');
+  const current = await tx.store.get(snapshot.id);
+  if (!current) {
+    await tx.done;
+    return { ...snapshot, cloud };
+  }
+  const base = current.updatedAt >= snapshot.updatedAt ? current : snapshot;
+  const next = applyAssetTombstones({
+    ...base,
+    cloud,
+    deletedAssetIds: [
+      ...new Set([...(current.deletedAssetIds || []), ...(snapshot.deletedAssetIds || [])]),
+    ],
+  });
+  await tx.store.put(next);
+  await tx.done;
+  return next;
 }

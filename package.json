@@ -8,8 +8,8 @@
     "packages/*"
   ],
   "scripts": {
-    "dev": "concurrently -k \"npm run dev -w apps/api\" \"npm run dev -w apps/web\"",
-    "build": "npm run build -w apps/web && tsc -p apps/api/tsconfig.json",
+    "dev": "tsx scripts/dev.ts",
+    "build": "tsx scripts/build.ts",
     "start": "node dist/apps/api/src/index.js",
     "worker": "node dist/apps/api/src/worker.js",
     "typecheck": "tsc --noEmit -p apps/web/tsconfig.json && tsc --noEmit -p apps/api/tsconfig.json && tsc --noEmit -p tests/tsconfig.json",
@@ -19,7 +19,8 @@
     "setup": "tsx scripts/setup.ts",
     "admin": "node dist/scripts/admin.js",
     "format": "prettier --write .",
-    "format:check": "prettier --check ."
+    "format:check": "prettier --check .",
+    "doctor": "tsx scripts/doctor.ts"
   },
   "dependencies": {
     "@codemirror/lang-css": "^6.3.1",

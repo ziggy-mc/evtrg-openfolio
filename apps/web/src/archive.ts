@@ -7,6 +7,7 @@ import {
   type Project,
 } from '../../../packages/shared/src/schema';
 import { renderProject } from '../../../packages/shared/src/render';
+import { exportFilename } from '../../../packages/shared/src/filenames';
 import { staticServer } from '../../../packages/shared/src/static-server';
 import { getAssets, saveProject, saveAsset, deleteProject, fingerprint } from './storage';
 import { fileTypeFromBuffer } from 'file-type';
@@ -52,7 +53,7 @@ export function download(blob: Blob, name: string) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(href), 10000);
 }
-export async function exportProject(p: Project, allowMissing = false) {
+export async function exportProject(p: Project, allowMissing = false, filename?: string) {
   const available = await getAssets(p.id);
   const missing = p.assets.filter((m) => !available.some((a) => a.meta.id === m.id && a.blob));
   if (missing.length && !allowMissing)
@@ -114,7 +115,7 @@ export async function exportProject(p: Project, allowMissing = false) {
   );
   download(
     new Blob([new Uint8Array(bytes)], { type: 'application/zip' }),
-    `${p.title.replace(/[^a-zA-Z0-9_-]+/g, '-') || 'website'}.zip`,
+    exportFilename(filename ?? p.title),
   );
 }
 export async function readArchive(bytes: Uint8Array): Promise<Record<string, Uint8Array>> {

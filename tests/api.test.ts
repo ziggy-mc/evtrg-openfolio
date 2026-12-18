@@ -268,6 +268,24 @@ describe('real MongoDB cloud API', () => {
       duplicate.id,
     );
   });
+  it('protects cloud files shared by another project during project-scoped deletion', async () => {
+    const p = newProject();
+    const id = newId();
+    p.assets = [{ id, name: 'image.png', mime: 'image/png', size: png.length }];
+    await put(p);
+    await upload(id, p.id);
+    const duplicate = { ...structuredClone(p), id: newId() };
+    await put(duplicate);
+    const r = await request(app)
+      .delete(`/api/assets/${id}?projectId=${p.id}`)
+      .set('Cookie', cookie)
+      .set('Origin', origin)
+      .set('x-csrf-token', csrf)
+      .set('x-workspace-generation', account.generation);
+    expect(r.status).toBe(409);
+    expect(r.body.error.code).toBe('ASSET_SHARED');
+    expect((await request(app).get(`/api/assets/${id}`).set('Cookie', cookie)).status).toBe(200);
+  });
   it('deletes cloud content and all sessions on account deletion', async () => {
     const p = newProject();
     await put(p);

@@ -178,8 +178,13 @@ export class Store {
 }
 export async function connectStore(config: AppConfig) {
   const client = new MongoClient(config.mongoUri, { serverSelectionTimeoutMS: 8000 });
-  await client.connect();
-  const store = new Store(client.db(config.mongoDb), config);
-  await store.init();
-  return { store, client };
+  try {
+    await client.connect();
+    const store = new Store(client.db(config.mongoDb), config);
+    await store.init();
+    return { store, client };
+  } catch (error) {
+    await client.close();
+    throw error;
+  }
 }

@@ -29,6 +29,9 @@ declare module 'express-serve-static-core' {
 }
 export function createApp(config: AppConfig, store?: Store) {
   const app = express();
+  app.locals.setCloudStore = (value: Store | undefined) => {
+    store = value;
+  };
   app.disable('x-powered-by');
   app.set('trust proxy', config.trustProxy);
   app.use((_req, res, next) => {
@@ -52,6 +55,7 @@ export function createApp(config: AppConfig, store?: Store) {
             'https://open.spotify.com',
           ],
           connectSrc: ["'self'"],
+          workerSrc: ["'self'", 'blob:'],
           objectSrc: ["'none'"],
           baseUri: ["'none'"],
           formAction: ["'self'"],
@@ -77,11 +81,14 @@ export function createApp(config: AppConfig, store?: Store) {
     if (store) {
       await store.db.command({ ping: 1 });
     }
-    res.json({ ok: true, cloud: !!store });
+    res
+      .status(config.mongoUri && !store ? 503 : 200)
+      .json({ ok: !config.mongoUri || !!store, cloud: !!store });
   });
   api.get('/config', (_req, res) =>
     res.json({
       cloud: !!store,
+      cloudStatus: store ? 'ready' : config.mongoUri ? 'unavailable' : 'disabled',
       discord: !!store && !!config.discordId && !!config.discordSecret,
       limits: {
         projects: config.maxProjects,
@@ -93,7 +100,7 @@ export function createApp(config: AppConfig, store?: Store) {
         vacationDays: config.vacationDays,
         cooldownDays: config.cooldownDays,
       },
-      branding: { name: process.env.APP_NAME || 'Openfolio' },
+      branding: { name: config.name },
     }),
   );
   const cookie = config.production ? '__Host-openfolio' : 'openfolio_session';
@@ -107,8 +114,10 @@ export function createApp(config: AppConfig, store?: Store) {
     if (!store)
       throw new ApiError(
         503,
-        'CLOUD_DISABLED',
-        'Cloud storage is not configured. The local builder is fully available.',
+        config.mongoUri ? 'CLOUD_UNAVAILABLE' : 'CLOUD_DISABLED',
+        config.mongoUri
+          ? 'The cloud backend is unavailable. Local editing and exports remain available.'
+          : 'Cloud storage is not configured. The local builder is fully available.',
       );
     next();
   };
@@ -521,7 +530,20 @@ export function createApp(config: AppConfig, store?: Store) {
     const owner = res.locals.session!.userId;
     await store!.requireCurrent(owner, generation);
     let fileId = id;
+    const projectId =
+      req.query.projectId === undefined ? undefined : idSchema.parse(req.query.projectId);
     await store!.mutate(owner, (a) => {
+      if (
+        projectId &&
+        a.projects.some(
+          (p) => p.document.id !== projectId && p.document.assets.some((m) => m.id === id),
+        )
+      )
+        throw new ApiError(
+          409,
+          'ASSET_SHARED',
+          'Cloud copy retained because another cloud project uses this asset. That project was not changed.',
+        );
       if (a.generation !== generation || expired(a.retention, Date.now()))
         throw new ApiError(410, 'WORKSPACE_EXPIRED', 'Workspace expired');
       const asset = a.assets.find((x) => x.id === id);
@@ -544,7 +566,7 @@ export function createApp(config: AppConfig, store?: Store) {
   api.use((_req, _res) => {
     throw new ApiError(404, 'NOT_FOUND', 'API route not found');
   });
-  const web = path.resolve('apps/web/dist');
+  const web = path.resolve(config.root, 'apps/web/dist');
   const shell = async (_req: Request, res: Response) => {
     const html = await readFile(path.join(web, 'index.html'), 'utf8');
     res.setHeader('Cache-Control', 'no-cache');

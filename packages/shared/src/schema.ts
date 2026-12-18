@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import { branding } from './branding.js';
+import { cssColor, buttonStyleSchema, animationKinds } from './customization.js';
+import { applyTemplate } from './templates.js';
 export const idSchema = z.string().uuid();
-const color = z.string().regex(/^#[0-9a-fA-F]{6}$/);
+const color = cssColor;
 const text = z.string().max(4000);
 const url = z
   .string()
@@ -25,6 +27,7 @@ export const assetSchema = z.object({
     .max(100 * 1024 * 1024),
 });
 export const itemSchema = z.object({
+  style: buttonStyleSchema.optional(),
   id: idSchema,
   label: z.string().max(160),
   url: url.default(''),
@@ -33,6 +36,7 @@ export const itemSchema = z.object({
   icon: z.string().max(20).default('↗'),
 });
 export const sectionSchema = z.object({
+  style: buttonStyleSchema.optional(),
   id: idSchema,
   type: z.enum([
     'text',
@@ -52,7 +56,7 @@ export const sectionSchema = z.object({
   body: text.default(''),
   url: url.default(''),
   assetId: idSchema.optional(),
-  items: z.array(itemSchema).max(50).default([]),
+  items: z.array(itemSchema).max(5000).default([]),
   visible: z.boolean().default(true),
 });
 export const configSchema = z.object({
@@ -63,6 +67,10 @@ export const configSchema = z.object({
     info: z.string().max(160),
     avatar: idSchema.optional(),
     banner: idSchema.optional(),
+    avatarX: z.number().min(0).max(100).optional(),
+    avatarY: z.number().min(0).max(100).optional(),
+    avatarZoom: z.number().min(1).max(3).optional(),
+    avatarAlign: z.enum(['left', 'center', 'right']).optional(),
     avatarSize: z.number().min(40).max(220),
     shape: z.enum(['circle', 'rounded', 'square']),
     badges: z.string().max(180),
@@ -72,6 +80,14 @@ export const configSchema = z.object({
     type: z.enum(['solid', 'gradient', 'image', 'video']),
     color,
     color2: color,
+    angle: z.number().min(0).max(360).optional(),
+    stops: z
+      .array(z.object({ color, position: z.number().min(0).max(100) }))
+      .min(2)
+      .max(32)
+      .optional(),
+    x: z.number().min(0).max(100).optional(),
+    y: z.number().min(0).max(100).optional(),
     assetId: idSchema.optional(),
     blur: z.number().min(0).max(30),
     opacity: z.number().min(0).max(1),
@@ -79,7 +95,10 @@ export const configSchema = z.object({
     overlay: color,
   }),
   layout: z.object({
-    width: z.number().min(280).max(1200),
+    width: z.number().min(280).max(2400),
+    height: z.number().min(0).max(2400).optional(),
+    margin: z.number().min(0).max(200).optional(),
+    columns: z.enum(['single', 'portfolio']).optional(),
     padding: z.number().min(8).max(100),
     gap: z.number().min(0).max(80),
     radius: z.number().min(0).max(80),
@@ -99,10 +118,18 @@ export const configSchema = z.object({
     fontAsset: idSchema.optional(),
     color,
     accent: color,
-    size: z.number().min(12).max(24),
+    size: z.number().min(10).max(48),
+    weight: z.number().min(100).max(900).optional(),
+    letterSpacing: z.number().min(-3).max(12).optional(),
+    lineHeight: z.number().min(1).max(3).optional(),
+    shadow: z.number().min(0).max(50).optional(),
+    gradient: z.boolean().optional(),
+    gradientColor: color.optional(),
   }),
   animation: z.object({
-    type: z.enum(['none', 'fade', 'slide', 'scale', 'float']),
+    type: z.enum(animationKinds),
+    speed: z.number().min(0.1).max(5).optional(),
+    direction: z.enum(['normal', 'reverse', 'alternate']).optional(),
     duration: z.number().min(0.1).max(10),
     delay: z.number().min(0).max(10),
     intensity: z.number().min(1).max(60),
@@ -114,6 +141,16 @@ export const configSchema = z.object({
     stagger: z.boolean(),
     border: z.boolean(),
   }),
+  effects: z
+    .object({
+      particles: z.enum(['none', 'float', 'stars', 'fall']),
+      count: z.number().int().min(0).max(80),
+      speed: z.number().min(0.1).max(5),
+      cursor: z.boolean(),
+      parallax: z.boolean(),
+      tilt: z.boolean(),
+    })
+    .optional(),
   footer: z.object({
     visible: z.boolean(),
     text: z.string().max(240),
@@ -122,7 +159,7 @@ export const configSchema = z.object({
     size: z.number().min(10).max(30),
   }),
   entrance: z.object({ enabled: z.boolean(), text: z.string().max(160) }),
-  sections: z.array(sectionSchema).max(80),
+  sections: z.array(sectionSchema).max(2000),
   code: z.object({
     html: z.string().max(200000),
     css: z.string().max(200000),
@@ -136,7 +173,8 @@ export const projectSchema = z.object({
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
   config: configSchema,
-  assets: z.array(assetSchema).max(300),
+  assets: z.array(assetSchema).max(3000),
+  deletedAssetIds: z.array(idSchema).max(10000).optional(),
 });
 export type Project = z.infer<typeof projectSchema>;
 export type Config = z.infer<typeof configSchema>;
@@ -146,11 +184,11 @@ export type LocalProject = Project & {
   cloud?: { revision: number; generation: string; hash: string };
 };
 export const newId = () => crypto.randomUUID();
-export function newProject(title = 'Untitled space', preset = 'moss'): Project {
+export function newProject(title = 'Untitled space', preset = 'minimal'): Project {
   const now = new Date().toISOString();
   const dark = preset === 'midnight',
     warm = preset === 'paper';
-  return {
+  const project: Project = {
     schemaVersion: 1,
     id: newId(),
     title,
@@ -258,6 +296,7 @@ export function newProject(title = 'Untitled space', preset = 'moss'): Project {
       code: { html: '', css: '', js: '' },
     },
   };
+  return applyTemplate(project, preset);
 }
 export function migrateProject(input: unknown): Project {
   // Future versions add explicit transformations here; never guess at unknown schemas.

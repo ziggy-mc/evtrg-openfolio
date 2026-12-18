@@ -22,6 +22,7 @@ import {
   ChevronRight,
   LogOut,
 } from 'lucide-react';
+import { templateLibrary } from '../../../packages/shared/src/templates';
 import { branding } from '../../../packages/shared/src/branding';
 import { newProject, type LocalProject } from '../../../packages/shared/src/schema';
 import { renderProject } from '../../../packages/shared/src/render';
@@ -31,11 +32,6 @@ import { importProject } from './archive';
 import { readableBytes, safeExport } from './actions';
 import './style.css';
 const Editor = lazy(() => import('./Editor'));
-const templates = [
-  { id: 'moss', title: 'A softer space', category: 'Personal / Links', color: '#dce7dc' },
-  { id: 'midnight', title: 'After hours', category: 'Creator / Portfolio', color: '#1f2942' },
-  { id: 'paper', title: 'Field notes', category: 'Writer / Personal', color: '#ecdbc8' },
-];
 class Boundary extends React.Component<{ children: React.ReactNode }, { error: string }> {
   state = { error: '' };
   static getDerivedStateFromError(error: Error) {
@@ -113,7 +109,7 @@ function App() {
         .then(setAccount)
         .catch((e) => notify(e.message));
   }, [path, account?.csrf]);
-  const create = async (preset = 'moss') => {
+  const create = async (preset = 'minimal') => {
     const p = newProject('My new space', preset);
     await storage.saveProject(p);
     await storage.requestPersistence();
@@ -300,7 +296,7 @@ function App() {
                     sandbox="allow-scripts"
                     srcDoc={
                       renderProject(
-                        newProject('Sample'),
+                        newProject('Sample', 'glass'),
                         {},
                         true,
                         document.querySelector<HTMLMetaElement>('meta[name=preview-nonce]')
@@ -415,7 +411,7 @@ function App() {
                   All templates <ArrowUpRight size={16} />
                 </Link>
               </div>
-              <TemplateGrid create={(preset) => void run(() => create(preset))} />
+              <TemplateGrid limit={3} create={(preset) => void run(() => create(preset))} />
             </section>
             <section className="closing">
               <span className="asterisk-static">✳︎</span>
@@ -439,7 +435,7 @@ function App() {
             <br />
             <em>not a set of rules.</em>
           </h1>
-          <p className="lede">Three original templates. Every detail is yours to change.</p>
+          <p className="lede">Ten original templates. Every detail is yours to change.</p>
           <TemplateGrid create={(preset) => void run(() => create(preset))} />
           <button
             className="button outline"
@@ -498,8 +494,9 @@ function App() {
                 </a>
               ) : (
                 <p className="inline-notice">
-                  Discord cloud sync isn’t configured on this instance. The complete local builder
-                  is available.
+                  {!server || server.cloudStatus === 'unavailable'
+                    ? 'The cloud backend is unavailable. Your local studio is fully available.'
+                    : 'Discord sign-in is not configured on this instance. The complete local studio is available.'}
                 </p>
               )}
             </article>
@@ -802,7 +799,7 @@ function App() {
                       onClick={() => {
                         if (
                           window.confirm(
-                            `Remove ${a.name} from cloud storage? Local copies stay on their devices.`,
+                            `Remove ${a.name} from cloud storage? Every project using this cloud copy may show an unavailable file on other devices. Local copies stay on their devices.`,
                           )
                         )
                           void run(async () => {
@@ -936,41 +933,42 @@ function App() {
     </>
   );
 }
-function TemplateGrid({ create }: { create: (preset: string) => void }) {
+function TemplateGrid({ create, limit }: { create: (preset: string) => void; limit?: number }) {
+  const samples = useState(() =>
+    templateLibrary.map((template) => ({
+      ...template,
+      project: newProject(template.title, template.id),
+    })),
+  )[0];
   return (
     <div className="template-grid">
-      {templates.map((t, i) => (
-        <button className="template-tile" key={t.id} onClick={() => create(t.id)}>
-          <div className="template-preview" style={{ background: t.color }}>
-            <div className={`template-mini ${t.id}`}>
-              <span className="mini-avatar">{['a.', 'M', 'jn'][i]}</span>
-              <h3>{['Alex Morgan', 'Mira Santos', 'Jamie North'][i]}</h3>
-              <p>
-                {
-                  [
-                    'Designing a slower, softer internet.',
-                    'Creative work. After dark.',
-                    'Writing things down. Looking up.',
-                  ][i]
-                }
-              </p>
-              <i>
-                Selected work <ArrowUpRight size={10} />
-              </i>
-              <i>
-                Find me elsewhere <ArrowUpRight size={10} />
-              </i>
-            </div>
+      {samples.slice(0, limit).map((template) => (
+        <button className="template-tile" key={template.id} onClick={() => create(template.id)}>
+          <div className="template-preview">
+            <iframe
+              title={`${template.title} template preview`}
+              loading="lazy"
+              sandbox="allow-scripts"
+              tabIndex={-1}
+              srcDoc={
+                renderProject(
+                  template.project,
+                  {},
+                  true,
+                  document.querySelector<HTMLMetaElement>('meta[name=preview-nonce]')?.content,
+                ).html
+              }
+            />
             <span className="template-use">
-              Make it yours <ArrowUpRight size={14} />
+              Use template <ArrowUpRight size={14} />
             </span>
           </div>
           <div className="row">
             <span>
-              <strong>{t.title}</strong>
-              <small>{t.category}</small>
+              <strong>{template.title}</strong>
+              <small>{template.category}</small>
             </span>
-            <ArrowUpRight size={19} />
+            <ArrowUpRight size={18} />
           </div>
         </button>
       ))}
@@ -1166,7 +1164,7 @@ function DocumentPage({
         ],
         [
           'Can I remove the footer?',
-          'Yes. In the studio, open Design → Footer. Disable it, replace the text, or add your own copyright notice and link. It stays removed in exports.',
+          'Yes. In the studio, open the Footer category. Disable it, replace the text, or add your own copyright notice and link. It stays removed in exports.',
         ],
         [
           'What happens when cloud storage fills?',

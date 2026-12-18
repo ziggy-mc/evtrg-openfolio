@@ -2,6 +2,8 @@
 
 **Build it. Download it. Own it.** A free, local-first website builder for personal profiles, link pages, portfolios, and landing pages. Accounts, cloud storage, and the default footer are optional. Exported sites are plain HTML, CSS, and JavaScript and work independently of this application.
 
+See [the Phase 2 experience and reliability notes](docs/PHASE2.md) for startup fixes, configuration precedence, editor changes, verification, and external requirements.
+
 ## Quick start
 
 Requires Node.js **22 or newer** and npm. MongoDB and Discord are only needed for optional cloud features.
@@ -22,13 +24,15 @@ npm run build
 npm start
 ```
 
-The built application and API are served together on port **3001**. In development Vite uses port 3000 and proxies `/api` to port 3001. `APP_URL` is the browser-facing origin, including its port. `BACKEND_URL`, if set, controls the development proxy only. Production uses a same-origin reverse proxy, so browser requests never need cross-origin cookies or CORS.
+Run `npm run doctor` to check configuration, ports, MongoDB connectivity, and asset-directory access without exposing secrets.
+
+The built application and API are served together on port **3001**. In development Vite uses `DEV_PORT` (default 3000) and proxies `/api` to the API `PORT` (default 3001). Root and optional workspace environment files are loaded consistently; see PHASE2.md for precedence. Unavailable MongoDB disables cloud operations while the guest studio keeps running. `APP_URL` is the browser-facing origin, including its port. `BACKEND_URL`, if set, controls the development proxy only. Production uses a same-origin reverse proxy, so browser requests never need cross-origin cookies or CORS.
 
 ## What is included
 
 - Original responsive public website, templates, documentation, guest/sign-in page, dashboard, account and storage settings.
 - Unlimited local projects, duplication, renaming, deletion, debounced IndexedDB autosave, persistent-storage requests, and offline production application caching.
-- Three-panel visual editor, mobile panel navigation, undo/redo, draggable and keyboard-reorderable sections, profile/banners, media backgrounds, card/typography controls, animations, customizable or removable footer, and click-to-enter screen.
+- Dark studio with persistent searchable categories, inline media selection/cropping, direct preview selection, incremental preview updates, mobile panel navigation, undo/redo, draggable and keyboard-reorderable sections, profile/banners, media backgrounds, card/typography controls, animations, customizable or removable footer, and click-to-enter screen.
 - Text, links/social presets, images, buttons, dividers, galleries, portfolios, skills, contact information, YouTube/Spotify embeds, custom cards, and user-controlled audio players.
 - Lazy-loaded syntax-highlighted HTML/CSS/JavaScript editor, parser diagnostics, runtime errors in the preview, and undo/reset controls.
 - One renderer for sandboxed previews and standalone exports; desktop/laptop/tablet/mobile/custom preview dimensions and fullscreen mode.
@@ -64,7 +68,7 @@ Cloud storage is opt-in even after signing in. Choose **Sync to cloud** in a pro
 
 Files are saved locally first. Files that do not fit remain local, with a one-time notification and persistent status indicators. There is no partial synchronization. Removing a cloud file never removes its local copy. Free quota can be used by manually syncing a local file. The server verifies file signatures, extensions, ownership, actual byte counts, and aggregate quota independently of client assertions. SVG/HTML and executable uploads are deliberately excluded. Cloud uploads are bounded buffers (default maximum 10 MiB); file delivery streams from disk.
 
-Projects pulled on another device keep every media reference. Local-only media appears as unavailable with an explanation and a re-upload control. Explicitly downloading a cloud version preserves an existing local version as a separate project. Revision conflicts never overwrite the cloud version; a local conflict copy is preserved for review. Synchronization is explicit rather than continuous background polling. A cloud-linked project attempts to synchronize new uploads, after saving them locally.
+Projects pulled on another device keep every media reference. Permanent project-asset deletion clears references and records a tombstone, and late network responses cannot restore its local blob. Other projects keep their own copies. Local-only media appears as unavailable with an explanation and a re-upload control. Explicitly downloading a cloud version preserves an existing local version as a separate project. Revision conflicts never overwrite the cloud version; a local conflict copy is preserved for review. Synchronization is explicit rather than continuous background polling. A cloud-linked project attempts to synchronize new uploads, after saving them locally.
 
 Cloud saves use server revisions and workspace generation IDs. Expiry rotates the generation; a stale client cannot recreate deleted content. After expiry, deliberately create a new local copy and authorize saving it to the new workspace. No automatic cloud resurrection occurs.
 

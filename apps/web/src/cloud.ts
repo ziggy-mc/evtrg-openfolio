@@ -3,6 +3,7 @@ import {
   type LocalProject,
   projectSchema,
 } from '../../../packages/shared/src/schema';
+import { applyAssetTombstones } from '../../../packages/shared/src/assets';
 import { type Retention } from '../../../packages/shared/src/retention';
 import {
   getAssets,
@@ -13,6 +14,8 @@ import {
   preference,
   setPreference,
   fingerprint,
+  updateAssetStatus,
+  mergeCloudRevision,
 } from './storage';
 export type Account = {
   name: string;
@@ -35,6 +38,7 @@ export type Account = {
   }[];
 };
 export type ServerConfig = {
+  cloudStatus?: string;
   cloud: boolean;
   discord: boolean;
   limits: { projects: number; assetBytes: number; projectBytes: number };
@@ -97,17 +101,16 @@ export async function syncProject(p: LocalProject, a: Account) {
     },
     a,
   );
-  const saved = { ...p, cloud: result };
-  await saveProject(saved);
-  return saved;
+  return mergeCloudRevision(p, result);
 }
 export async function syncAsset(projectId: string, id: string, a: Account) {
   const local = (await getAssets(projectId)).find((x) => x.meta.id === id);
   if (!local?.blob)
     throw new Error('This file is unavailable on this device. Re-upload it before syncing.');
   if (local.syncEnabled === false) return false;
+  const hash = local.hash || (await fingerprint(local.blob));
   if (local.blob.size > a.limits.assetBytes - a.usedBytes && !a.assets.some((x) => x.id === id)) {
-    await saveAsset({ ...local, status: 'local' });
+    await updateAssetStatus(projectId, id, hash, 'local');
     if (!(await preference('quota-notice', false))) {
       await setPreference('quota-notice', true);
       throw new Error(
@@ -116,7 +119,7 @@ export async function syncAsset(projectId: string, id: string, a: Account) {
     }
     return false;
   }
-  await saveAsset({ ...local, status: 'pending' });
+  if (!(await updateAssetStatus(projectId, id, hash, 'pending'))) return false;
   try {
     const r = await fetch(`/api/assets/${id}`, {
       method: 'POST',
@@ -133,17 +136,14 @@ export async function syncAsset(projectId: string, id: string, a: Account) {
       const error = await r.json();
       throw new CloudError(error.error.code, error.error.message, r.status);
     }
-    await saveAsset({
-      ...local,
-      status: 'synced',
-      hash: local.hash || (await fingerprint(local.blob)),
-    });
-    return true;
+    return updateAssetStatus(projectId, id, hash, 'synced');
   } catch (error) {
-    await saveAsset({
-      ...local,
-      status: error instanceof CloudError && error.code === 'ASSET_QUOTA' ? 'local' : 'failed',
-    });
+    await updateAssetStatus(
+      projectId,
+      id,
+      hash,
+      error instanceof CloudError && error.code === 'ASSET_QUOTA' ? 'local' : 'failed',
+    );
     throw error;
   }
 }
@@ -151,8 +151,14 @@ export async function pullProject(id: string, a: Account) {
   const data = await api<{ document: Project; revision: number; hash: string; generation: string }>(
     `/projects/${id}`,
   );
-  const incoming = projectSchema.parse(data.document);
+  let incoming = projectSchema.parse(data.document);
   const existing = await getProject(id);
+  incoming = applyAssetTombstones({
+    ...incoming,
+    deletedAssetIds: [
+      ...new Set([...(incoming.deletedAssetIds || []), ...(existing?.deletedAssetIds || [])]),
+    ],
+  });
   // Pulling cannot overwrite a local version, including unsynchronized source edits.
   if (existing)
     await cloneProject(existing, `${existing.title.slice(0, 70)} — before cloud download`);

@@ -147,3 +147,57 @@ it('keeps a newer local-only replacement unavailable on another device instead o
   expect((await getAssets(p.id))[0].status).toBe('missing');
   expect((await getAssets(p.id))[0].blob).toBeUndefined();
 });
+
+it('does not resurrect permanently deleted asset references when downloading an older cloud copy', async () => {
+  const local = newProject();
+  const id = newId();
+  local.deletedAssetIds = [id];
+  await saveProject(local);
+  const cloud = structuredClone(local);
+  cloud.deletedAssetIds = [];
+  cloud.assets = [{ id, name: 'old.png', mime: 'image/png', size: 5 }];
+  cloud.config.profile.avatar = id;
+  const a = account();
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+    new Response(
+      JSON.stringify({ document: cloud, revision: 3, hash: 'old', generation: a.generation }),
+      { status: 200 },
+    ),
+  );
+  const downloaded = await pullProject(local.id, a);
+  expect(downloaded.assets).toEqual([]);
+  expect(downloaded.config.profile.avatar).toBeUndefined();
+  expect(downloaded.deletedAssetIds).toContain(id);
+  expect(await getAssets(local.id)).toEqual([]);
+});
+
+it('ignores an upload response arriving after permanent local deletion', async () => {
+  const p = newProject();
+  const blob = new Blob(['late']);
+  const meta = { id: newId(), name: 'late.png', mime: 'image/png', size: blob.size };
+  p.assets = [meta];
+  await saveProject(p);
+  await saveAsset({
+    key: `${p.id}:${meta.id}`,
+    projectId: p.id,
+    meta,
+    blob,
+    status: 'local',
+    hash: await fingerprint(blob),
+  });
+  let release: (value: Response) => void = () => {};
+  const response = new Promise<Response>((resolve) => {
+    release = resolve;
+  });
+  const remote = vi.spyOn(globalThis, 'fetch').mockReturnValue(response);
+  const a = account();
+  a.usedBytes = 0;
+  const pending = syncAsset(p.id, meta.id, a);
+  await vi.waitFor(() => expect(remote).toHaveBeenCalledOnce());
+  const { deleteProjectAsset } = await import('../apps/web/src/storage');
+  await deleteProjectAsset(p, meta.id);
+  release(new Response(JSON.stringify({ ok: true }), { status: 201 }));
+  expect(await pending).toBe(false);
+  expect(await getAssets(p.id)).toEqual([]);
+  expect((await getProject(p.id))?.assets).toEqual([]);
+});
