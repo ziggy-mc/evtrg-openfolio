@@ -9,7 +9,7 @@ import { type Retention } from '../../../packages/shared/src/retention';
 import {
   getAssets,
   getAsset,
-  saveAsset,
+  cacheCloudAsset,
   saveProject,
   getProject,
   cloneProject,
@@ -64,7 +64,10 @@ export async function api<T>(
   const headers = new Headers(options.headers);
   if (options.body && typeof options.body === 'string')
     headers.set('Content-Type', 'application/json');
-  if (account) headers.set('x-csrf-token', account.csrf);
+  if (account) {
+    headers.set('x-csrf-token', account.csrf);
+    headers.set('x-workspace-generation', account.generation);
+  }
   const r = await fetch(`/api${path}`, {
     signal: AbortSignal.timeout(30000),
     ...options,
@@ -84,6 +87,12 @@ export async function api<T>(
   return r.json();
 }
 export async function syncProject(p: LocalProject, a: Account, mutationId?: string) {
+  if (p.cloud && p.cloud.generation !== a.generation)
+    throw new CloudError(
+      'WORKSPACE_EXPIRED',
+      'This project belongs to another cloud workspace. Local files are safe.',
+      410,
+    );
   const files = await getAssets(p.id);
   if (
     files.some(
@@ -124,6 +133,13 @@ export async function syncProject(p: LocalProject, a: Account, mutationId?: stri
   return mergeCloudRevision(p, { ...result, contentHash });
 }
 export async function syncAsset(projectId: string, id: string, a: Account) {
+  const project = await getProject(projectId);
+  if (project?.cloud && project.cloud.generation !== a.generation)
+    throw new CloudError(
+      'WORKSPACE_EXPIRED',
+      'This project belongs to another cloud workspace. Local files are safe.',
+      410,
+    );
   const local = (await getAssets(projectId)).find((x) => x.meta.id === id);
   if (!local?.blob)
     throw new Error('This file is unavailable on this device. Re-upload it before syncing.');
@@ -143,6 +159,7 @@ export async function syncAsset(projectId: string, id: string, a: Account) {
   try {
     const r = await fetch(`/api/assets/${id}`, {
       method: 'POST',
+      credentials: 'same-origin',
       signal: AbortSignal.timeout(30000),
       headers: {
         'Content-Type': 'application/octet-stream',
@@ -157,6 +174,19 @@ export async function syncAsset(projectId: string, id: string, a: Account) {
       const error = await r.json();
       throw new CloudError(error.error.code, error.error.message, r.status);
     }
+    const receipt = await r.json();
+    if (
+      receipt.id !== id ||
+      receipt.hash !== hash ||
+      receipt.size !== local.blob.size ||
+      receipt.generation !== a.generation ||
+      receipt.ready !== true
+    )
+      throw new CloudError(
+        'INVALID_ASSET_RECEIPT',
+        'The server did not confirm this file was persisted. It will retry automatically.',
+        502,
+      );
     return updateAssetStatus(projectId, id, hash, 'synced');
   } catch (error) {
     await updateAssetStatus(
@@ -168,15 +198,84 @@ export async function syncAsset(projectId: string, id: string, a: Account) {
     throw error;
   }
 }
+type ProjectResponse = {
+  document: Project;
+  revision: number;
+  hash: string;
+  generation: string;
+  assets: Account['assets'];
+};
+
+// Cache hydration is independent of configuration reconciliation and the upload outbox.
+// A missing row is durable retry state, including after a refresh or sign-in.
+export async function hydrateAssets(p: LocalProject, a: Account, manifest?: Account['assets']) {
+  if (p.cloud?.generation !== a.generation) return;
+  if (!manifest) {
+    const data = await api<ProjectResponse>(`/projects/${p.id}`, {}, a);
+    if (data.generation !== a.generation)
+      throw new CloudError('WORKSPACE_EXPIRED', 'Cloud workspace changed.', 410);
+    manifest = data.assets || [];
+  }
+  for (const meta of p.assets) {
+    if (p.deletedAssetIds?.includes(meta.id)) continue;
+    const old = await getAsset(p.id, meta.id);
+    const remote = manifest.find(
+      (x) => x.id === meta.id && x.ready && (!meta.hash || x.hash === meta.hash),
+    );
+    let blob = old?.blob;
+    const cachedHash = blob ? await fingerprint(blob) : undefined;
+    if ((meta.hash && cachedHash !== meta.hash) || (remote && cachedHash !== remote.hash))
+      blob = undefined;
+    if (!blob && remote) {
+      try {
+        const r = await fetch(`/api/assets/${meta.id}`, {
+          credentials: 'same-origin',
+          signal: AbortSignal.timeout(30000),
+          headers: { 'x-workspace-generation': a.generation },
+        });
+        if (!r.ok) throw new Error('Asset download failed');
+        const downloaded = await r.blob();
+        if (downloaded.size !== remote.size || (await fingerprint(downloaded)) !== remote.hash)
+          throw new Error('Asset integrity check failed');
+        blob = new Blob([downloaded], { type: remote.mime });
+      } catch {
+        // Keep an honest placeholder. The signed-in sync service retries without replacing edits.
+      }
+    }
+    await cacheCloudAsset(
+      {
+        key: `${p.id}:${meta.id}`,
+        projectId: p.id,
+        meta,
+        blob,
+        syncEnabled: old?.syncEnabled ?? true,
+        hash: blob ? await fingerprint(blob) : undefined,
+        status: blob ? (remote ? 'synced' : 'local') : 'missing',
+      },
+      a.generation,
+      old?.hash,
+    );
+  }
+}
+
 export async function pullProject(id: string, a: Account) {
-  const data = await api<{ document: Project; revision: number; hash: string; generation: string }>(
-    `/projects/${id}`,
-  );
+  const data = await api<ProjectResponse>(`/projects/${id}`, {}, a);
+  if (data.generation !== a.generation)
+    throw new CloudError(
+      'WORKSPACE_EXPIRED',
+      'Cloud workspace changed. Your local files are safe.',
+      410,
+    );
   let incoming = projectSchema.parse(data.document);
   const remoteContentHash = await fingerprint(new Blob([projectContent(incoming)]));
   const existing = await getProject(id);
-  if (existing?.cloud?.generation === data.generation && existing.cloud.revision > data.revision)
-    return existing;
+  // Never attach another account's response to this device's already-bound project.
+  if (existing?.cloud && existing.cloud.generation !== a.generation)
+    throw new CloudError(
+      'WORKSPACE_EXPIRED',
+      'This local project belongs to a different cloud workspace.',
+      410,
+    );
   incoming = applyAssetTombstones({
     ...incoming,
     deletedAssetIds: [
@@ -186,50 +285,28 @@ export async function pullProject(id: string, a: Account) {
   const same = existing && projectContent(existing) === projectContent(incoming);
   const dirty =
     existing && (!existing.cloud?.contentHash || existing.localHash !== existing.cloud.contentHash);
-  // A newer local draft based on this exact cloud revision should continue syncing.
-  if (
-    dirty &&
-    existing.cloud?.generation === data.generation &&
-    existing.cloud.revision === data.revision &&
-    !same
-  )
-    return existing;
-  // Only a real divergence needs a recovery copy; ordinary opens do not multiply projects.
-  if (existing && !same && dirty)
-    await cloneProject(existing, `${existing.title.slice(0, 70)} — before cloud download`);
-  const p: LocalProject = {
-    ...incoming,
-    cloud: {
-      revision: data.revision,
-      hash: data.hash,
-      generation: data.generation,
-      contentHash: remoteContentHash,
-    },
-  };
-  const local = await getAssets(id);
-  for (const meta of p.assets) {
-    const old = local.find((x) => x.meta.id === meta.id);
-    const remote = a.assets.find(
-      (x) => x.id === meta.id && x.ready && (!meta.hash || meta.hash === x.hash),
+  const keepDraft =
+    existing?.cloud?.generation === data.generation &&
+    (existing.cloud.revision > data.revision ||
+      (dirty && existing.cloud.revision === data.revision && !same));
+  let p: LocalProject;
+  if (keepDraft) p = existing!;
+  else {
+    if (existing && !same && dirty)
+      await cloneProject(existing, `${existing.title.slice(0, 70)} — before cloud download`);
+    p = await saveProject(
+      {
+        ...incoming,
+        cloud: {
+          revision: data.revision,
+          hash: data.hash,
+          generation: data.generation,
+          contentHash: remoteContentHash,
+        },
+      },
+      { remote: true, expectedHash: existing?.localHash || null },
     );
-    let blob = old?.blob;
-    if (meta.hash && old?.hash !== meta.hash) blob = undefined;
-    if (remote && old?.hash !== remote.hash) blob = undefined;
-    if (!blob && remote) {
-      const r = await fetch(`/api/assets/${meta.id}`);
-      if (r.ok) blob = await r.blob();
-    }
-    const currentFile = await getAsset(id, meta.id);
-    if (currentFile?.blob && currentFile.hash !== old?.hash) continue;
-    await saveAsset({
-      key: `${id}:${meta.id}`,
-      projectId: id,
-      meta,
-      blob,
-      syncEnabled: old?.syncEnabled ?? true,
-      hash: blob ? await fingerprint(blob) : undefined,
-      status: blob ? (remote ? 'synced' : 'local') : 'missing',
-    });
   }
-  return saveProject(p, { remote: true, expectedHash: existing?.localHash || null });
+  await hydrateAssets(p, a, data.assets || []);
+  return (await getProject(id)) || p;
 }

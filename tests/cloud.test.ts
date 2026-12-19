@@ -46,10 +46,19 @@ it('keeps over-quota files local, notifies once, and can sync them when quota is
     status: 'local',
     hash: await fingerprint(blob),
   });
-  const remote = vi
-    .spyOn(globalThis, 'fetch')
-    .mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 201 }));
   const a = account();
+  const remote = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+    new Response(
+      JSON.stringify({
+        id: meta.id,
+        hash: await fingerprint(blob),
+        size: blob.size,
+        generation: a.generation,
+        ready: true,
+      }),
+      { status: 201 },
+    ),
+  );
   await expect(syncAsset(p.id, meta.id, a)).rejects.toThrow('Your cloud storage is full');
   expect(await syncAsset(p.id, meta.id, a)).toBe(false);
   expect(remote).not.toHaveBeenCalled();
@@ -198,7 +207,18 @@ it('ignores an upload response arriving after permanent local deletion', async (
   await vi.waitFor(() => expect(remote).toHaveBeenCalledOnce());
   const { deleteProjectAsset } = await import('../apps/web/src/storage');
   await deleteProjectAsset(p, meta.id);
-  release(new Response(JSON.stringify({ ok: true }), { status: 201 }));
+  release(
+    new Response(
+      JSON.stringify({
+        id: meta.id,
+        hash: await fingerprint(blob),
+        size: blob.size,
+        generation: a.generation,
+        ready: true,
+      }),
+      { status: 201 },
+    ),
+  );
   expect(await pending).toBe(false);
   expect(await getAssets(p.id)).toEqual([]);
   expect((await getProject(p.id))?.assets).toEqual([]);
@@ -245,16 +265,20 @@ it('keeps a local edit typed while remote media is downloading', async () => {
   const response = new Promise<Response>((resolve) => {
     release = resolve;
   });
-  const remote = vi
-    .spyOn(globalThis, 'fetch')
-    .mockImplementation(async (input) =>
-      String(input).includes('/assets/')
-        ? response
-        : new Response(
-            JSON.stringify({ document: p, revision: 2, hash: 'new', generation: a.generation }),
-            { status: 200 },
-          ),
-    );
+  const remote = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) =>
+    String(input).includes('/assets/')
+      ? response
+      : new Response(
+          JSON.stringify({
+            document: p,
+            revision: 2,
+            hash: 'new',
+            generation: a.generation,
+            assets: a.assets,
+          }),
+          { status: 200 },
+        ),
+  );
   const pending = pullProject(p.id, a);
   await vi.waitFor(() => expect(remote).toHaveBeenCalledTimes(2));
   await saveProject({
@@ -265,4 +289,207 @@ it('keeps a local edit typed while remote media is downloading', async () => {
   release(new Response(blob));
   expect((await pending).title).toBe('Typed while downloading');
   expect((await getProject(p.id))?.title).toBe('Typed while downloading');
+});
+
+it('retrieves bytes from the fresh project manifest even when the dashboard asset list is stale', async () => {
+  const p = newProject(),
+    a = account(),
+    blob = new Blob(['fresh cloud bytes']);
+  const meta = {
+    id: newId(),
+    name: 'fresh.png',
+    mime: 'image/png',
+    size: blob.size,
+    hash: await fingerprint(blob),
+  };
+  p.assets = [meta];
+  const remote = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) =>
+    String(url).includes('/assets/')
+      ? new Response(blob)
+      : new Response(
+          JSON.stringify({
+            document: p,
+            revision: 1,
+            hash: 'doc',
+            generation: a.generation,
+            assets: [{ ...meta, ready: true, projectId: p.id }],
+          }),
+        ),
+  );
+  await pullProject(p.id, a);
+  expect(remote).toHaveBeenCalledTimes(2);
+  expect(await (await getAssets(p.id))[0].blob?.text()).toBe('fresh cloud bytes');
+  expect((await getAssets(p.id))[0].status).toBe('synced');
+});
+
+it('rejects corrupt download bytes and retries hydration without replacing a dirty local draft', async () => {
+  const p = newProject(),
+    a = account(),
+    blob = new Blob(['correct']);
+  const meta = {
+    id: newId(),
+    name: 'retry.png',
+    mime: 'image/png',
+    size: blob.size,
+    hash: await fingerprint(blob),
+  };
+  p.assets = [meta];
+  let broken = true;
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) =>
+    String(url).includes('/assets/')
+      ? new Response(broken ? 'corrupt' : blob)
+      : new Response(
+          JSON.stringify({
+            document: p,
+            revision: 1,
+            hash: 'doc',
+            generation: a.generation,
+            assets: [{ ...meta, ready: true, projectId: p.id }],
+          }),
+        ),
+  );
+  await pullProject(p.id, a);
+  expect((await getAssets(p.id))[0].blob).toBeUndefined();
+  expect((await getAssets(p.id))[0].status).toBe('missing');
+  await saveProject({
+    ...(await getProject(p.id))!,
+    title: 'Unsent draft',
+    updatedAt: new Date().toISOString(),
+  });
+  broken = false;
+  expect((await pullProject(p.id, a)).title).toBe('Unsent draft');
+  expect(await (await getAssets(p.id))[0].blob?.text()).toBe('correct');
+  expect(await getSyncJob(p.id)).toBeDefined();
+});
+
+it('does not mark an upload synchronized without a matching persisted-byte receipt', async () => {
+  const p = newProject(),
+    a = account(),
+    blob = new Blob(['data']);
+  a.usedBytes = 0;
+  const meta = { id: newId(), name: 'receipt.png', mime: 'image/png', size: 4 };
+  p.assets = [meta];
+  await saveProject(p);
+  await saveAsset({
+    key: `${p.id}:${meta.id}`,
+    projectId: p.id,
+    meta,
+    blob,
+    hash: await fingerprint(blob),
+    status: 'local',
+  });
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+    new Response(JSON.stringify({ ok: true }), { status: 201 }),
+  );
+  await expect(syncAsset(p.id, meta.id, a)).rejects.toThrow('did not confirm');
+  expect((await getAssets(p.id))[0].status).toBe('failed');
+});
+
+it('retains an asset-only outbox job when opening an already acknowledged configuration', async () => {
+  const p = newProject(),
+    a = account(),
+    blob = new Blob(['data']);
+  const meta = { id: newId(), name: 'pending.png', mime: 'image/png', size: 4 };
+  p.assets = [meta];
+  const hash = await fingerprint(
+    new Blob([(await import('../packages/shared/src/project-content')).projectContent(p)]),
+  );
+  await saveProject(
+    { ...p, cloud: { revision: 1, generation: a.generation, hash: 'doc', contentHash: hash } },
+    { remote: true },
+  );
+  await saveAsset({
+    key: `${p.id}:${meta.id}`,
+    projectId: p.id,
+    meta,
+    blob,
+    hash: await fingerprint(blob),
+    status: 'local',
+  });
+  expect(await getSyncJob(p.id)).toBeDefined();
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+    new Response(
+      JSON.stringify({
+        document: p,
+        revision: 1,
+        hash: 'doc',
+        generation: a.generation,
+        assets: [],
+      }),
+    ),
+  );
+  await pullProject(p.id, a);
+  expect(await getSyncJob(p.id)).toBeDefined();
+  expect((await getAssets(p.id))[0].blob?.size).toBe(4);
+});
+
+it('never resurrects a file deleted while its download is in flight', async () => {
+  const p = newProject(),
+    a = account(),
+    blob = new Blob(['data']);
+  const meta = {
+    id: newId(),
+    name: 'late-download.png',
+    mime: 'image/png',
+    size: 4,
+    hash: await fingerprint(blob),
+  };
+  p.assets = [meta];
+  let release: (r: Response) => void = () => {};
+  const response = new Promise<Response>((resolve) => {
+    release = resolve;
+  });
+  const remote = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) =>
+    String(url).includes('/assets/')
+      ? response
+      : new Response(
+          JSON.stringify({
+            document: p,
+            revision: 1,
+            hash: 'doc',
+            generation: a.generation,
+            assets: [{ ...meta, ready: true, projectId: p.id }],
+          }),
+        ),
+  );
+  const pending = pullProject(p.id, a);
+  await vi.waitFor(() => expect(remote).toHaveBeenCalledTimes(2));
+  const { deleteProjectAsset } = await import('../apps/web/src/storage');
+  await deleteProjectAsset((await getProject(p.id))!, meta.id);
+  release(new Response(blob));
+  await pending;
+  expect(await getAssets(p.id)).toEqual([]);
+  expect((await getProject(p.id))?.deletedAssetIds).toContain(meta.id);
+});
+
+it('requires a new explicit cloud opt-in to reuse original bytes after workspace expiry', async () => {
+  const p = newProject(),
+    a = account(),
+    blob = new Blob(['original']);
+  const hash = await fingerprint(blob);
+  const meta = { id: newId(), name: 'original.png', mime: 'image/png', size: blob.size, hash };
+  p.assets = [meta];
+  await saveProject({ ...p, cloud: { generation: a.generation, revision: 1, hash: 'old' } });
+  await saveAsset({
+    key: `${p.id}:${meta.id}`,
+    projectId: p.id,
+    meta,
+    blob,
+    hash,
+    cloudHash: hash,
+    status: 'synced',
+  });
+  const changed = { ...a, generation: newId() };
+  const remote = vi.spyOn(globalThis, 'fetch');
+  await expect(syncAsset(p.id, meta.id, changed)).rejects.toThrow('another cloud workspace');
+  expect(remote).not.toHaveBeenCalled();
+  await saveProject(
+    { ...p, cloud: { generation: changed.generation, revision: 0, hash: '' } },
+    { enableCloud: true },
+  );
+  const local = (await getAssets(p.id))[0];
+  expect(await local.blob?.text()).toBe('original');
+  expect(local.cloudHash).toBeUndefined();
+  expect(local.status).toBe('local');
+  expect(await getSyncJob(p.id)).toBeDefined();
 });

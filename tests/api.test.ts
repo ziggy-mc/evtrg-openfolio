@@ -361,3 +361,76 @@ it('acknowledges duplicate saves before revision checks without advancing revisi
   expect((await send(p, 0, id)).body.revision).toBe(2);
   expect((await send(changed, 2, id)).status).toBe(409);
 });
+
+it('reports persisted asset receipts and repairs missing filesystem bytes without changing stable IDs', async () => {
+  const p = newProject(),
+    id = newId();
+  p.assets = [{ id, name: 'image.png', mime: 'image/png', size: png.length }];
+  await put(p);
+  const uploaded = await upload(id, p.id);
+  expect(uploaded.status).toBe(201);
+  expect(uploaded.body).toMatchObject({
+    id,
+    size: png.length,
+    generation: account.generation,
+    ready: true,
+  });
+  expect(uploaded.body.hash).toBe(createHash('sha256').update(png).digest('hex'));
+  const stored = (await store.accounts.findOne({ _id: account._id }))!.assets[0];
+  await rm(store.path(account._id, account.generation, stored.fileId!));
+  const missing = await request(app).get(`/api/projects/${p.id}`).set('Cookie', cookie);
+  expect(missing.body.assets[0].ready).toBe(false);
+  expect((await request(app).get(`/api/assets/${id}`).set('Cookie', cookie)).status).toBe(404);
+  expect((await upload(id, p.id)).status).toBe(201);
+  const downloaded = await request(app).get(`/api/assets/${id}`).set('Cookie', cookie);
+  expect(downloaded.body).toEqual(png);
+  const repaired = (await store.accounts.findOne({ _id: account._id }))!.assets[0];
+  await writeFile(
+    store.path(account._id, account.generation, repaired.fileId!),
+    Buffer.alloc(png.length),
+  );
+  expect(
+    (await request(app).get(`/api/projects/${p.id}`).set('Cookie', cookie)).body.assets[0].ready,
+  ).toBe(false);
+  expect((await upload(id, p.id)).status).toBe(201);
+  expect((await request(app).get(`/api/assets/${id}`).set('Cookie', cookie)).body).toEqual(png);
+});
+
+it('rejects downloads bound to another workspace even with a valid session', async () => {
+  const p = newProject(),
+    id = newId();
+  await put(p);
+  await upload(id, p.id);
+  expect(
+    (
+      await request(app)
+        .get(`/api/assets/${id}`)
+        .set('Cookie', cookie)
+        .set('x-workspace-generation', newId())
+    ).status,
+  ).toBe(410);
+  expect(
+    (
+      await request(app)
+        .get(`/api/projects/${p.id}`)
+        .set('Cookie', cookie)
+        .set('x-workspace-generation', newId())
+    ).status,
+  ).toBe(410);
+});
+
+it('retries abandoned matching reservations but never replaces an active upload', async () => {
+  const p = newProject(),
+    id = newId();
+  await put(p);
+  await upload(id, p.id);
+  await store.mutate(account._id, (a) => {
+    a.assets[0].ready = false;
+  });
+  expect((await upload(id, p.id)).status).toBe(503);
+  await store.mutate(account._id, (a) => {
+    a.assets[0].createdAt = Date.now() - 61000;
+  });
+  expect((await upload(id, p.id)).status).toBe(201);
+  expect((await request(app).get(`/api/assets/${id}`).set('Cookie', cookie)).body).toEqual(png);
+});

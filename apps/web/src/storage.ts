@@ -9,6 +9,7 @@ export type LocalAsset = {
   meta: AssetMeta;
   blob?: Blob;
   hash?: string;
+  cloudHash?: string;
   syncEnabled?: boolean;
   status: AssetStatus;
 };
@@ -52,7 +53,7 @@ export const saveProject = async (
   options: { remote?: boolean; expectedHash?: string | null; enableCloud?: boolean } = {},
 ) => {
   const hash = await fingerprint(new Blob([projectContent(input)]));
-  const tx = (await db).transaction(['projects', 'outbox'], 'readwrite');
+  const tx = (await db).transaction(['projects', 'outbox', 'assets'], 'readwrite');
   const old = await tx.objectStore('projects').get(input.id);
   if (
     options.remote &&
@@ -94,6 +95,14 @@ export const saveProject = async (
         !cloud.contentHash || cloud.contentHash === hash ? next.localRevision : undefined,
     };
   await tx.objectStore('projects').put(next);
+  // An explicit new cloud opt-in may follow expiry, detachment or an account change.
+  // Old receipts cannot suppress uploads into the newly authorized workspace.
+  if (options.enableCloud && next.cloud) {
+    for (const file of await tx.objectStore('assets').index('project').getAll(input.id))
+      await tx
+        .objectStore('assets')
+        .put({ ...file, cloudHash: undefined, status: file.blob ? 'local' : 'missing' });
+  }
   if (next.cloud && hash !== next.cloud.contentHash) {
     const previous = await tx.objectStore('outbox').get(input.id);
     if (!previous || previous.hash !== hash)
@@ -112,7 +121,7 @@ export const saveProject = async (
   } else if (!next.cloud) await tx.objectStore('outbox').delete(input.id);
   else if (options.remote) {
     const pending = await tx.objectStore('outbox').get(input.id);
-    if (!pending?.deleteAssetIds?.length) await tx.objectStore('outbox').delete(input.id);
+    if (!pending) await tx.objectStore('outbox').delete(input.id);
     else
       await tx.objectStore('outbox').put({
         ...pending,
@@ -184,8 +193,39 @@ export async function finishSync(
 export const getAssets = async (id: string) => (await db).getAllFromIndex('assets', 'project', id);
 export const saveAsset = async (a: LocalAsset) => {
   await (await db).put('assets', a);
+  if (a.blob && a.syncEnabled !== false && (a.status === 'local' || a.status === 'failed')) {
+    const project = await getProject(a.projectId);
+    if (project?.cloud) await queueProject(a.projectId);
+  }
   storageChanged();
 };
+// Recheck the current project and cache row in one transaction after network I/O.
+export async function cacheCloudAsset(
+  asset: LocalAsset,
+  generation: string,
+  previousHash?: string,
+) {
+  const tx = (await db).transaction(['projects', 'assets'], 'readwrite');
+  const project = await tx.objectStore('projects').get(asset.projectId);
+  const current = await tx.objectStore('assets').get(asset.key);
+  if (
+    project?.cloud?.generation === generation &&
+    !project.deletedAssetIds?.includes(asset.meta.id) &&
+    project.assets.some((m) => m.id === asset.meta.id && m.hash === asset.meta.hash) &&
+    (!current?.blob || current.hash === previousHash)
+  ) {
+    await tx.objectStore('assets').put({
+      ...asset,
+      syncEnabled: current?.syncEnabled ?? asset.syncEnabled,
+      cloudHash:
+        asset.status === 'synced'
+          ? asset.hash
+          : current?.cloudHash || (current?.status === 'synced' ? current.hash : undefined),
+    });
+  }
+  await tx.done;
+  storageChanged();
+}
 export const getAsset = async (projectId: string, id: string) =>
   (await db).get('assets', `${projectId}:${id}`);
 export const removeAsset = async (projectId: string, id: string) => {
@@ -320,7 +360,9 @@ export async function updateAssetStatus(
     await tx.done;
     return false;
   }
-  await tx.objectStore('assets').put({ ...current, status, hash });
+  await tx
+    .objectStore('assets')
+    .put({ ...current, status, hash, cloudHash: status === 'synced' ? hash : current.cloudHash });
   await tx.done;
   storageChanged();
   return true;

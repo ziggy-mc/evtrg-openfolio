@@ -1,4 +1,4 @@
-import { api, syncAsset, syncProject, CloudError, type Account } from './cloud';
+import { api, syncAsset, syncProject, hydrateAssets, CloudError, type Account } from './cloud';
 import {
   claimSync,
   finishSync,
@@ -8,24 +8,29 @@ import {
   retrySync,
   renewSync,
   releaseSyncOwner,
+  listProjects,
+  queueProject,
+  updateAssetStatus,
 } from './storage';
 
 // The queue lives in IndexedDB, while credentials stay only in the signed-in session.
 // Leases serialize tabs; each request times out before its lease can expire.
 export function startAutoSync(
   generation: string,
-  onSynced: () => void,
+  onSynced: (account?: Account) => void,
   onIssue: (message: string) => void = () => {},
 ) {
   const owner = crypto.randomUUID();
   let stopped = false,
     running = false;
+  let nextAssets = 0;
   const tick = async () => {
     if (stopped || running || !navigator.onLine) return;
     running = true;
     try {
       for (const pending of await listSyncJobs()) {
         if (stopped) break;
+        if ((await getProject(pending.projectId))?.cloud?.generation !== generation) continue;
         const job = await claimSync(pending.projectId, owner);
         if (!job) continue;
         try {
@@ -64,10 +69,7 @@ export function startAutoSync(
           }
           for (const file of await getAssets(project.id)) {
             if (stopped) {
-              await finishSync(job, {
-                message: 'Signed out. Local files are safe; sign in to resume cloud saving.',
-                status: 'blocked',
-              });
+              await releaseSyncOwner(owner);
               return;
             }
             await renewSync(job);
@@ -78,7 +80,22 @@ export function startAutoSync(
             )
               continue;
             if (
-              account.assets.some((a) => a.id === file.meta.id && a.ready && a.hash === file.hash)
+              account.assets.some(
+                (a) =>
+                  a.id === file.meta.id &&
+                  a.ready &&
+                  a.hash === file.hash &&
+                  a.size === file.blob!.size,
+              )
+            ) {
+              // A verified manifest also recovers an upload whose response was lost.
+              await updateAssetStatus(project.id, file.meta.id, file.hash!, 'synced');
+              continue;
+            }
+            // Absent, previously acknowledged bytes were deliberately removed from cloud.
+            if (
+              !account.assets.some((a) => a.id === file.meta.id) &&
+              ((file.cloudHash && file.cloudHash === file.hash) || file.status === 'synced')
             )
               continue;
             try {
@@ -101,13 +118,53 @@ export function startAutoSync(
         } catch (error) {
           const conflict = error instanceof CloudError && error.code === 'REVISION_CONFLICT';
           const blocked =
-            error instanceof CloudError && [400, 401, 403, 409, 410, 413].includes(error.status);
+            error instanceof CloudError && [400, 409, 410, 413].includes(error.status);
           await finishSync(job, {
             message: error instanceof Error ? error.message : 'Cloud saving failed',
             status: conflict ? 'conflict' : blocked ? 'blocked' : 'retry',
           });
         }
       }
+      if (!stopped && Date.now() >= nextAssets) {
+        nextAssets = Date.now() + 5000;
+        const projects = (await listProjects()).filter((p) => p.cloud?.generation === generation);
+        if (projects.length) {
+          const account = await api<Account>('/me');
+          if (account.generation !== generation) return;
+          for (const project of projects) {
+            if (stopped) break;
+            const files = await getAssets(project.id);
+            if (project.assets.some((m) => !files.some((f) => f.meta.id === m.id && f.blob))) {
+              try {
+                await hydrateAssets(project, account);
+              } catch {
+                /* Retry without starving other projects. */
+              }
+            }
+            if (
+              !(await listSyncJobs()).some((j) => j.projectId === project.id) &&
+              files.some((f) => {
+                if (
+                  !f.blob ||
+                  f.syncEnabled === false ||
+                  !project.assets.some((m) => m.id === f.meta.id)
+                )
+                  return false;
+                const remote = account.assets.find((r) => r.id === f.meta.id);
+                return remote
+                  ? !remote.ready && remote.hash === f.hash
+                  : f.status !== 'synced' &&
+                      (!f.cloudHash || f.cloudHash !== f.hash) &&
+                      f.blob.size <= account.limits.assetBytes - account.usedBytes;
+              })
+            )
+              await queueProject(project.id);
+          }
+          if (!stopped) onSynced(account);
+        }
+      }
+    } catch {
+      // Network/session recovery is retried by the timer, online event and next sign-in.
     } finally {
       running = false;
     }
@@ -139,6 +196,7 @@ export function startAutoSync(
   wake();
   return () => {
     stopped = true;
+    void releaseSyncOwner(owner);
     clearInterval(timer);
     channel?.close();
     window.removeEventListener('pagehide', release);

@@ -1113,9 +1113,12 @@ export default function Editor({
                 .filter((meta) => meta.name.toLowerCase().includes(assetSearch.toLowerCase()))
                 .map((meta) => {
                   const a = assets.find((a) => a.meta.id === meta.id),
-                    remote = account?.assets.some(
-                      (remote) => remote.id === meta.id && remote.ready && remote.hash === a?.hash,
-                    );
+                    remote =
+                      account?.generation === p.cloud?.generation &&
+                      account?.assets.some(
+                        (remote) =>
+                          remote.id === meta.id && remote.ready && remote.hash === a?.hash,
+                      );
                   const status = !a?.blob
                     ? 'Unavailable on this device'
                     : remote

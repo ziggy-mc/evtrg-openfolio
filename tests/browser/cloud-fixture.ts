@@ -6,7 +6,8 @@ import path from 'node:path';
 import { Store } from '../../apps/api/src/store';
 import { loadConfig } from '../../apps/api/src/config';
 import { createApp } from '../../apps/api/src/app';
-export async function cloudFixture(port = 3401) {
+import { spawn, type ChildProcess } from 'node:child_process';
+export async function cloudFixture(port = 3401, separateProcess = false) {
   const directory = await mkdtemp(path.resolve('work/browser-cloud-'));
   const mongo = await MongoMemoryServer.create({
     binary: { version: '7.0.14', downloadDir: path.resolve('work/mongodb') },
@@ -22,11 +23,56 @@ export async function cloudFixture(port = 3401) {
   });
   const store = new Store(client.db('browser-fixture'), config);
   await store.init();
-  const server = createApp(config, store).listen(port, '0.0.0.0');
-  await new Promise<void>((resolve) => server.once('listening', resolve));
+  let server: ReturnType<ReturnType<typeof createApp>['listen']> | undefined;
+  let child: ChildProcess | undefined;
+  const start = async () => {
+    if (separateProcess) {
+      child = spawn(process.execPath, ['--import', 'tsx', 'tests/browser/cloud-server.ts'], {
+        env: {
+          ...process.env,
+          NODE_ENV: 'test',
+          APP_URL: origin,
+          PORT: String(port),
+          MONGODB_URI: mongo.getUri(),
+          MONGODB_DATABASE: 'browser-fixture',
+          ASSET_DIRECTORY: directory,
+          DISCORD_CLIENT_ID: 'test-client',
+          DISCORD_CLIENT_SECRET: 'test-secret',
+          CLOUD_ASSET_BYTES: '10485760',
+          CLEANUP_IN_API: 'false',
+        },
+        stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+      });
+      await new Promise<void>((resolve, reject) => {
+        child!.once('message', () => resolve());
+        child!.once('error', reject);
+        child!.once('exit', (code) => reject(new Error(`Fixture API exited: ${code}`)));
+      });
+    } else {
+      server = createApp(config, store).listen(port, '0.0.0.0');
+      await new Promise<void>((resolve) => server!.once('listening', resolve));
+    }
+  };
+  const stop = async () => {
+    if (child) {
+      const exited = new Promise<void>((resolve) => child!.once('exit', () => resolve()));
+      child.kill('SIGTERM');
+      await exited;
+      child = undefined;
+    }
+    if (server) {
+      await new Promise<void>((resolve) => server!.close(() => resolve()));
+      server = undefined;
+    }
+  };
+  await start();
   return {
     origin,
     store,
+    async restart() {
+      await stop();
+      await start();
+    },
     async session(user = 'fixture-user') {
       let account = await store.account(user, 'Browser Test');
       account = await store.mutate(account._id, (a) => {
@@ -48,7 +94,7 @@ export async function cloudFixture(port = 3401) {
       };
     },
     async close() {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await stop();
       await client.close();
       await mongo.stop();
       await rm(directory, { recursive: true, force: true });

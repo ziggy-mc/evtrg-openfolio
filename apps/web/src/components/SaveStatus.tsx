@@ -44,7 +44,7 @@ export function SaveStatus({
                 (a) =>
                   a.blob &&
                   project?.assets.some((m) => m.id === a.meta.id) &&
-                  (account
+                  (account && project?.cloud?.generation === account.generation
                     ? !account.assets.some(
                         (r) => r.id === a.meta.id && r.ready && r.hash === a.hash,
                       )
@@ -74,17 +74,19 @@ export function SaveStatus({
       ? job || local !== 'Saved locally'
         ? 'Offline · cloud changes waiting'
         : 'Offline · last cloud save confirmed'
-      : local !== 'Saved locally'
-        ? 'Changes waiting for local save'
-        : job?.status === 'conflict'
-          ? 'Cloud conflict · local work safe'
-          : job?.status === 'blocked'
-            ? 'Cloud save failed'
-            : job?.status === 'retry'
-              ? 'Cloud retry scheduled'
-              : job
-                ? 'Saving to cloud…'
-                : 'Saved to cloud';
+      : !account || project.cloud.generation !== account.generation
+        ? 'Cloud account unavailable · local copy safe'
+        : local !== 'Saved locally'
+          ? 'Changes waiting for local save'
+          : job?.status === 'conflict'
+            ? 'Cloud conflict · local work safe'
+            : job?.status === 'blocked'
+              ? 'Cloud save failed'
+              : job?.status === 'retry'
+                ? 'Cloud retry scheduled'
+                : job
+                  ? 'Saving to cloud…'
+                  : 'Saved to cloud';
   return (
     <details className="save-status">
       <summary>
@@ -114,7 +116,8 @@ export function SaveStatus({
           </p>
         )}
         {job?.error && <p role="status">{job.error}</p>}
-        {job?.status === 'blocked' && (
+        {(job?.status === 'blocked' ||
+          (account && project?.cloud && project.cloud.generation !== account.generation)) && (
           <button
             className="button small outline"
             onClick={() =>

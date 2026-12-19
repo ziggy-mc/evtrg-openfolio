@@ -244,7 +244,17 @@ export function createApp(config: AppConfig, store?: Store) {
     res.redirect('/dashboard');
   });
   api.use(cloud, auth);
-  const describe = (a: Account, s: Session) => ({
+  api.use((req, res, next) => {
+    const expected = req.get('x-workspace-generation');
+    if (expected && req.path !== '/logout' && expected !== res.locals.account!.generation)
+      throw new ApiError(
+        410,
+        'WORKSPACE_EXPIRED',
+        'The signed-in cloud workspace changed. Local files are safe.',
+      );
+    next();
+  });
+  const describe = async (a: Account, s: Session) => ({
     name: a.name,
     csrf: s.csrf,
     generation: a.generation,
@@ -252,7 +262,7 @@ export function createApp(config: AppConfig, store?: Store) {
     retention: a.retention,
     active: a.active,
     usedBytes: a.assets.reduce((sum, x) => sum + x.size, 0),
-    assets: a.assets,
+    assets: await store!.assetManifest(a),
     projects: a.projects.map((p) => ({
       id: p.document.id,
       title: p.document.title,
@@ -265,12 +275,14 @@ export function createApp(config: AppConfig, store?: Store) {
       projectBytes: config.maxProjectBytes,
     },
   });
-  api.get('/me', (_req, res) => res.json(describe(res.locals.account!, res.locals.session!)));
+  api.get('/me', async (_req, res) =>
+    res.json(await describe(res.locals.account!, res.locals.session!)),
+  );
   api.post('/return', csrf, async (_req, res) => {
     const a = await store!.mutate(res.locals.session!.userId, (a) => {
       a.retention = deliberateReturn(a.retention, Date.now(), config.normalDays);
     });
-    res.json(describe(a, res.locals.session!));
+    res.json(await describe(a, res.locals.session!));
   });
   api.post('/consent', csrf, json, async (req, res) => {
     if (req.body?.accept !== true)
@@ -278,7 +290,7 @@ export function createApp(config: AppConfig, store?: Store) {
     const a = await store!.mutate(res.locals.session!.userId, (a) => {
       a.consent = true;
     });
-    res.json(describe(a, res.locals.session!));
+    res.json(await describe(a, res.locals.session!));
   });
   api.post('/logout', csrf, async (_req, res) => {
     await store!.sessions.deleteOne({ _id: res.locals.session!._id });
@@ -304,7 +316,7 @@ export function createApp(config: AppConfig, store?: Store) {
         throw new ApiError(409, 'COOLDOWN', 'Extended Retention is not yet available');
       }
     });
-    res.json(describe(a, res.locals.session!));
+    res.json(await describe(a, res.locals.session!));
   });
   api.get('/projects/:id', async (req, res) => {
     const id = idSchema.parse(req.params.id);
@@ -316,6 +328,9 @@ export function createApp(config: AppConfig, store?: Store) {
       receipts: undefined,
       contentHash: hash(projectContent(p.document)),
       generation: a.generation,
+      assets: (await store!.assetManifest(a)).filter((asset) =>
+        p.document.assets.some((m) => m.id === asset.id),
+      ),
     });
   });
   api.put('/projects/:id', csrf, json, async (req, res) => {
@@ -454,7 +469,9 @@ export function createApp(config: AppConfig, store?: Store) {
       const bytes: Buffer = req.body;
       const verified = await verifyAsset(bytes, name);
       const owner = res.locals.session!.userId;
-      await store!.requireCurrent(owner, generation);
+      const before = await store!.requireCurrent(owner, generation);
+      const previous = before.assets.find((x) => x.id === id);
+      const available = previous && (await store!.assetAvailable(before, previous));
       const directory = path.dirname(store!.path(owner, generation, id));
       await mkdir(directory, { recursive: true, mode: 0o700 });
       const fileId = randomUUID();
@@ -473,12 +490,23 @@ export function createApp(config: AppConfig, store?: Store) {
             );
           const old = a.assets.find((x) => x.id === id);
           if (old) {
-            if (old.hash === verified.hash && old.ready) return;
-            throw new ApiError(
-              409,
-              'ASSET_EXISTS',
-              'Asset identifier already exists; replace the local asset with a new identifier',
-            );
+            if (old.hash !== verified.hash)
+              throw new ApiError(
+                409,
+                'ASSET_EXISTS',
+                'Asset identifier already exists; replace the local asset with a new identifier',
+              );
+            if (old.ready && available && old.fileId === previous?.fileId) return;
+            if (
+              old.fileId !== previous?.fileId ||
+              (!old.ready && old.createdAt > Date.now() - 60000)
+            )
+              throw new ApiError(
+                503,
+                'ASSET_BUSY',
+                'File synchronization is still in progress; retry shortly.',
+              );
+            a.assets = a.assets.filter((x) => x.id !== id);
           }
           if (a.assets.reduce((sum, x) => sum + x.size, 0) + bytes.length > config.maxAssetBytes)
             throw new ApiError(
@@ -499,7 +527,7 @@ export function createApp(config: AppConfig, store?: Store) {
           });
         });
         if (a.assets.find((x) => x.id === id)?.ready) {
-          res.json({ ok: true });
+          res.json({ id, hash: verified.hash, size: bytes.length, generation, ready: true });
           return;
         }
         reserved = true;
@@ -520,7 +548,9 @@ export function createApp(config: AppConfig, store?: Store) {
           m.ready = true;
           a.retention = meaningfulEdit(a.retention, Date.now(), config.normalDays);
         });
-        res.status(201).json({ ok: true });
+        res
+          .status(201)
+          .json({ id, hash: verified.hash, size: bytes.length, generation, ready: true });
       } catch (error) {
         if (reserved) {
           await rm(store!.path(owner, generation, fileId), { force: true });
@@ -541,7 +571,12 @@ export function createApp(config: AppConfig, store?: Store) {
     const id = idSchema.parse(req.params.id);
     const a = res.locals.account!;
     const asset = a.assets.find((x) => x.id === id && x.ready);
-    if (!asset || !a.active || expired(a.retention, Date.now()))
+    if (
+      !asset ||
+      !a.active ||
+      expired(a.retention, Date.now()) ||
+      !(await store!.assetAvailable(a, asset))
+    )
       throw new ApiError(404, 'NOT_FOUND', 'Cloud asset is unavailable');
     res.setHeader('Content-Type', asset.mime);
     res.setHeader('Content-Disposition', `attachment; filename="${id}"`);

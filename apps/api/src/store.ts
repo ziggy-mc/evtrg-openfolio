@@ -1,6 +1,6 @@
 import { MongoClient, type Db, type Collection } from 'mongodb';
-import { randomUUID } from 'node:crypto';
-import { mkdir, readdir, rm, stat } from 'node:fs/promises';
+import { randomUUID, createHash } from 'node:crypto';
+import { mkdir, readdir, rm, stat, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { type Project } from '../../../packages/shared/src/schema.js';
 import {
@@ -95,6 +95,30 @@ export class Store {
   }
   path(account: string, generation: string, id: string) {
     return path.join(this.config.assetDir, account, generation, id);
+  }
+  async assetAvailable(a: Account, asset: CloudAsset) {
+    if (!asset.ready) return false;
+    const info = await stat(this.path(a._id, a.generation, asset.fileId || asset.id)).catch(
+      () => null,
+    );
+    if (!info?.isFile() || info.size !== asset.size) return false;
+    const bytes = await readFile(this.path(a._id, a.generation, asset.fileId || asset.id)).catch(
+      () => null,
+    );
+    return !!bytes && createHash('sha256').update(bytes).digest('hex') === asset.hash;
+  }
+  async assetManifest(a: Account) {
+    return Promise.all(
+      a.assets.map(async (asset) => ({
+        id: asset.id,
+        name: asset.name,
+        mime: asset.mime,
+        size: asset.size,
+        hash: asset.hash,
+        projectId: asset.projectId,
+        ready: await this.assetAvailable(a, asset),
+      })),
+    );
   }
   async expire(id: string, now = Date.now()): Promise<Account | null> {
     const a = await this.accounts.findOne({ _id: id });

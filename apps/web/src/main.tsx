@@ -93,8 +93,9 @@ function App() {
     if (!account?.consent) return;
     return startAutoSync(
       account.generation,
-      () => {
-        void refreshAccount();
+      (fresh) => {
+        if (fresh) setAccount(fresh);
+        else void refreshAccount();
       },
       notify,
     );
@@ -120,6 +121,7 @@ function App() {
       try {
         await pullProject(p.id, account);
         await refresh();
+        await refreshAccount();
       } catch {
         notify(
           'Cloud is unavailable. Opening your saved local copy; pending changes remain queued.',
@@ -1165,7 +1167,7 @@ function DocumentPage({
         ],
         [
           'Files from another device',
-          'A cloud project may reference media that only exists on its original device. It appears as unavailable here. Re-upload the original from Assets, or export with an explicit missing-file acknowledgement. Project Backups preserve missing media references for later restoration.',
+          'Cloud-synchronized media downloads automatically when you open the project, and temporary failures retry while you are signed in. Exports try retrieval again before listing unavailable files. Files kept local by choice or quota, deleted cloud copies, and expired workspaces may need their original files. Incomplete exports require explicit acknowledgement.',
         ],
         [
           'Remote media',
@@ -1243,7 +1245,7 @@ function DocumentPage({
         ],
         [
           'What happens when cloud storage fills?',
-          'Files are saved locally first. Files that don’t fit stay on the current device. Status labels show what is synchronized. Remove cloud files to free room and manually synchronize local files later.',
+          'Files are saved locally first. Files that don’t fit stay on the current device. Status labels show what is synchronized. Eligible local files retry automatically when room becomes available. Deliberately removed cloud copies require an explicit restore.',
         ],
         [
           'Why are some assets missing?',
