@@ -1,11 +1,12 @@
+import { flushProject } from '../flush';
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Download, X, FileArchive } from 'lucide-react';
 import { type LocalProject } from '../../../../packages/shared/src/schema';
 import { exportFilename } from '../../../../packages/shared/src/filenames';
-import { getAssets } from '../storage';
+import { getAssets, getProject, getSyncJob } from '../storage';
 import { exportProject } from '../archive';
-export async function showExportDialog(project: LocalProject) {
+export async function showExportDialog(project: LocalProject, backup = false) {
   const assets = await getAssets(project.id);
   const missing = project.assets.filter(
     (meta) => !assets.some((a) => a.meta.id === meta.id && a.blob),
@@ -21,15 +22,24 @@ export async function showExportDialog(project: LocalProject) {
         resolve();
       });
     };
-    root.render(<Dialog project={project} missing={missing.map((m) => m.name)} onClose={close} />);
+    root.render(
+      <Dialog
+        backup={backup}
+        project={project}
+        missing={missing.map((m) => m.name)}
+        onClose={close}
+      />,
+    );
   });
 }
 function Dialog({
   project,
+  backup,
   missing,
   onClose,
 }: {
   project: LocalProject;
+  backup: boolean;
   missing: string[];
   onClose: () => void;
 }) {
@@ -37,9 +47,11 @@ function Dialog({
   const [filename, setFilename] = useState(exportFilename(project.title)),
     [accepted, setAccepted] = useState(false),
     [busy, setBusy] = useState(false),
-    [error, setError] = useState('');
+    [error, setError] = useState(''),
+    [pending, setPending] = useState(false);
   useEffect(() => {
     dialog.current?.showModal();
+    void getSyncJob(project.id).then((job) => setPending(!!job));
   }, []);
   return (
     <dialog
@@ -57,9 +69,11 @@ function Dialog({
           <X size={18} />
         </button>
       </div>
-      <h2 id="export-title">Your website. All yours.</h2>
+      <h2 id="export-title">{backup ? 'Editable project backup' : 'Your website. All yours.'}</h2>
       <p>
-        HTML, CSS, JavaScript, available files, and an editable backup. Ready for any static host.
+        {backup
+          ? 'Project settings, custom code, and available original files. Import this ZIP to edit again.'
+          : 'HTML, CSS, JavaScript, available files, and an editable backup. Ready for any static host.'}
       </p>
       <label className="field">
         ZIP filename
@@ -71,6 +85,12 @@ function Dialog({
         />
         <small>Downloads as {exportFilename(filename)}</small>
       </label>
+      {pending && (
+        <p className="inline-notice">
+          This export includes your latest local changes, including changes waiting for cloud
+          saving. Cloud success is not required.
+        </p>
+      )}
       {!!missing.length && (
         <div className="inline-notice">
           <strong>Unavailable on this device</strong>
@@ -105,7 +125,9 @@ function Dialog({
           onClick={() => {
             setBusy(true);
             setError('');
-            void exportProject(project, accepted, filename)
+            void flushProject()
+              .then(() => getProject(project.id))
+              .then((latest) => exportProject(latest || project, accepted, filename, backup))
               .then(onClose)
               .catch((e) => {
                 setError(e.message);

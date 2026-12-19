@@ -1,3 +1,4 @@
+import { projectContent } from '../../../packages/shared/src/project-content.js';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
@@ -310,12 +311,18 @@ export function createApp(config: AppConfig, store?: Store) {
     const a = res.locals.account!;
     const p = a.projects.find((p) => p.document.id === id);
     if (!p) throw new ApiError(404, 'NOT_FOUND', 'Cloud project was not found');
-    res.json({ ...p, generation: a.generation });
+    res.json({
+      ...p,
+      receipts: undefined,
+      contentHash: hash(projectContent(p.document)),
+      generation: a.generation,
+    });
   });
   api.put('/projects/:id', csrf, json, async (req, res) => {
     const body = z
       .object({
         document: projectSchema,
+        mutationId: z.string().uuid().optional(),
         revision: z.number().int().min(0),
         generation: z.string().uuid(),
       })
@@ -331,7 +338,7 @@ export function createApp(config: AppConfig, store?: Store) {
       );
     const id = res.locals.session!.userId;
     await store!.requireCurrent(id, body.generation);
-    const digest = hash(serialized);
+    const digest = hash(projectContent(body.document));
     const account = await store!.mutate(id, (a) => {
       if (a.generation !== body.generation || (a.active && expired(a.retention, Date.now())))
         throw new ApiError(
@@ -343,6 +350,18 @@ export function createApp(config: AppConfig, store?: Store) {
         throw new ApiError(403, 'CONSENT', 'Review and accept the cloud retention policy first');
       const index = a.projects.findIndex((p) => p.document.id === body.document.id);
       const existing = a.projects[index];
+      const receipt = body.mutationId && existing?.receipts?.find((r) => r.id === body.mutationId);
+      if (receipt) {
+        if (receipt.hash !== digest)
+          throw new ApiError(
+            409,
+            'MUTATION_REUSED',
+            'A save identifier was reused with different content.',
+          );
+        return;
+      }
+      // Accept retries and unchanged documents even with a stale base revision.
+      if (existing && projectContent(existing.document) === projectContent(body.document)) return;
       if ((existing?.revision || 0) !== body.revision)
         throw new ApiError(
           409,
@@ -355,14 +374,14 @@ export function createApp(config: AppConfig, store?: Store) {
           'PROJECT_QUOTA',
           'Your cloud workspace is full. Local projects are unlimited.',
         );
-      // Ignore timestamps when deciding whether an autosave contains a meaningful edit.
-      const content = (p: typeof body.document) =>
-        JSON.stringify({ title: p.title, config: p.config, assets: p.assets });
-      if (existing && content(existing.document) === content(body.document)) return;
       const next = {
         document: body.document,
         revision: (existing?.revision || 0) + 1,
         hash: digest,
+        receipts: [
+          ...(existing?.receipts || []),
+          ...(body.mutationId ? [{ id: body.mutationId, hash: digest }] : []),
+        ].slice(-64),
       };
       if (index < 0) a.projects.push(next);
       else a.projects[index] = next;
@@ -370,7 +389,12 @@ export function createApp(config: AppConfig, store?: Store) {
       a.retention = meaningfulEdit(a.retention, Date.now(), config.normalDays);
     });
     const p = account.projects.find((p) => p.document.id === body.document.id)!;
-    res.json({ revision: p.revision, hash: p.hash, generation: account.generation });
+    res.json({
+      revision: p.revision,
+      hash: p.hash,
+      contentHash: hash(projectContent(p.document)),
+      generation: account.generation,
+    });
   });
   api.delete('/projects/:id', csrf, async (req, res) => {
     const id = idSchema.parse(req.params.id);
@@ -590,6 +614,12 @@ export function createApp(config: AppConfig, store?: Store) {
       },
     }),
   );
+  app.use('/assets', (_req, res) => {
+    res
+      .status(404)
+      .type('text')
+      .send('This build asset is unavailable. Reload the builder to use the current build.');
+  });
   app.get('/{*path}', shell);
   app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
     if (res.headersSent) return;

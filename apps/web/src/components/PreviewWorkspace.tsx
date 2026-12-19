@@ -95,6 +95,7 @@ export function PreviewWorkspace({
           type: 'update',
           body: latest.current.body,
           css: latest.current.css,
+          head: latest.current.head,
           editing,
           selected,
         });
@@ -121,7 +122,14 @@ export function PreviewWorkspace({
     }
     const timer = setTimeout(() => {
       if (ready.current)
-        send({ type: 'update', body: render.body, css: render.css, selected, editing });
+        send({
+          type: 'update',
+          body: render.body,
+          css: render.css,
+          head: render.head,
+          selected,
+          editing,
+        });
     }, 50);
     return () => clearTimeout(timer);
   }, [render, selected, editing, project.config.code]);

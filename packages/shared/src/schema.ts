@@ -78,6 +78,8 @@ export const configSchema = z.object({
   }),
   background: z.object({
     type: z.enum(['solid', 'gradient', 'image', 'video']),
+    fit: z.enum(['cover', 'contain', 'stretch']).optional(),
+    attachment: z.enum(['fixed', 'scroll']).optional(),
     color,
     color2: color,
     angle: z.number().min(0).max(360).optional(),
@@ -160,6 +162,22 @@ export const configSchema = z.object({
   }),
   entrance: z.object({ enabled: z.boolean(), text: z.string().max(160) }),
   sections: z.array(sectionSchema).max(2000),
+  metadata: z
+    .object({
+      title: z.string().max(200).optional(),
+      description: z.string().max(1000).optional(),
+      image: idSchema.optional(),
+      themeColor: color.optional(),
+      publicUrl: z
+        .string()
+        .max(2000)
+        .refine((v) => !v || /^https?:\/\//i.test(v), 'Use a public http or https URL')
+        .optional(),
+      card: z.enum(['summary', 'summary_large_image']).optional(),
+      faviconMode: z.enum(['avatar', 'custom', 'none']).optional(),
+      favicon: idSchema.optional(),
+    })
+    .optional(),
   code: z.object({
     html: z.string().max(200000),
     css: z.string().max(200000),
@@ -181,7 +199,16 @@ export type Config = z.infer<typeof configSchema>;
 export type Section = z.infer<typeof sectionSchema>;
 export type AssetMeta = z.infer<typeof assetSchema>;
 export type LocalProject = Project & {
-  cloud?: { revision: number; generation: string; hash: string };
+  cloudDisabled?: boolean;
+  localRevision?: number;
+  localHash?: string;
+  cloud?: {
+    revision: number;
+    generation: string;
+    hash: string;
+    contentHash?: string;
+    syncedLocalRevision?: number;
+  };
 };
 export const newId = () => crypto.randomUUID();
 export function newProject(title = 'Untitled space', preset = 'minimal'): Project {

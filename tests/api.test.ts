@@ -335,3 +335,29 @@ describe('real MongoDB cloud API', () => {
     await store.cleanup(Date.now() + 2 * 3600000);
   });
 });
+
+it('acknowledges duplicate saves before revision checks without advancing revision or retention', async () => {
+  const p = newProject();
+  const id = newId();
+  const send = (doc: Project, revision: number, mutationId: string) =>
+    request(app)
+      .put(`/api/projects/${p.id}`)
+      .set('Cookie', cookie)
+      .set('Origin', origin)
+      .set('x-csrf-token', csrf)
+      .send({ document: doc, revision, generation: account.generation, mutationId });
+  const first = await send(p, 0, id);
+  expect(first.status).toBe(200);
+  const expiry = (await store.accounts.findOne({ _id: account._id }))!.retention.expiresAt;
+  const duplicate = await send({ ...p, updatedAt: new Date().toISOString() }, 0, id);
+  expect(duplicate.status).toBe(200);
+  expect(duplicate.body.revision).toBe(1);
+  const unchanged = await send(p, 0, newId());
+  expect(unchanged.status).toBe(200);
+  expect(unchanged.body.revision).toBe(1);
+  expect((await store.accounts.findOne({ _id: account._id }))!.retention.expiresAt).toBe(expiry);
+  const changed = { ...p, title: 'Meaningful second edit' };
+  expect((await send(changed, 1, newId())).body.revision).toBe(2);
+  expect((await send(p, 0, id)).body.revision).toBe(2);
+  expect((await send(changed, 2, id)).status).toBe(409);
+});

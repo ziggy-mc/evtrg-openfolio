@@ -1,10 +1,10 @@
+import { exportFavicon } from './favicon';
 import { zip, Unzip, UnzipInflate, strToU8, strFromU8, type Zippable } from 'fflate';
 import {
   assetPath,
   migrateProject,
   newId,
   type LocalProject,
-  type Project,
 } from '../../../packages/shared/src/schema';
 import { renderProject } from '../../../packages/shared/src/render';
 import { exportFilename } from '../../../packages/shared/src/filenames';
@@ -53,14 +53,25 @@ export function download(blob: Blob, name: string) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(href), 10000);
 }
-export async function exportProject(p: Project, allowMissing = false, filename?: string) {
+export async function exportProject(
+  p: LocalProject,
+  allowMissing = false,
+  filename?: string,
+  backup = false,
+) {
   const available = await getAssets(p.id);
   const missing = p.assets.filter((m) => !available.some((a) => a.meta.id === m.id && a.blob));
   if (missing.length && !allowMissing)
     throw new Error(
       `Missing on this device: ${missing.map((m) => m.name).join(', ')}. Re-upload them or explicitly export without these files.`,
     );
-  const paths = Object.fromEntries(p.assets.map((a) => [a.id, assetPath(a)]));
+  const paths = Object.fromEntries(
+    p.assets
+      .filter((m) => available.some((a) => a.meta.id === m.id && a.blob))
+      .map((a) => [a.id, assetPath(a)]),
+  );
+  const favicon = await exportFavicon(p);
+  if (favicon) paths.__favicon = 'assets/favicon.png';
   const { html, css, js } = renderProject(p, paths);
   const files: Zippable = {
     'index.html': strToU8(html),
@@ -109,6 +120,22 @@ export async function exportProject(p: Project, allowMissing = false, filename?:
   for (const a of available) {
     if (a.blob && p.assets.some((m) => m.id === a.meta.id))
       files[assetPath(a.meta)] = new Uint8Array(await a.blob.arrayBuffer());
+  }
+  if (favicon && !backup) files['assets/favicon.png'] = favicon;
+  if (backup) {
+    for (const key of Object.keys(files))
+      if (key !== 'project.json' && !key.startsWith('assets/')) delete files[key];
+    files['backup.json'] = strToU8(
+      JSON.stringify({
+        format: 'openfolio-editable-backup',
+        version: 1,
+        localRevision: p.localRevision || 0,
+        exportedAt: new Date().toISOString(),
+      }),
+    );
+    files['README.md'] = strToU8(
+      'Import this ZIP into the builder to edit your project. This is an editable backup; choose Export website for a ready-to-host site.',
+    );
   }
   const bytes = await new Promise<Uint8Array>((resolve, reject) =>
     zip(files, { level: 6 }, (error, data) => (error ? reject(error) : resolve(data))),

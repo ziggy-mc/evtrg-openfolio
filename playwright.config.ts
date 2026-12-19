@@ -10,6 +10,7 @@ export default defineConfig({
   },
   webServer: {
     command: 'npm start',
+    env: { PORT: '3001' },
     url: 'http://127.0.0.1:3001/api/config',
     reuseExistingServer: !process.env.CI,
   },

@@ -1,3 +1,7 @@
+import { registerProjectFlush } from './flush';
+import { MetadataControls } from './components/MetadataControls';
+import { searchSettings } from './settings-index';
+import { SaveStatus } from './components/SaveStatus';
 import {
   lazy,
   Suspense,
@@ -26,7 +30,6 @@ import {
   Image,
   Type,
   Link,
-  Code2,
   Cloud,
   HardDrive,
   Upload,
@@ -56,7 +59,7 @@ import { ButtonDesigner, SocialPresets, ControlRange } from './components/Button
 import { EffectsControls, GradientControls, TypographyControls } from './components/ExtraControls';
 import * as storage from './storage';
 import { type LocalAsset } from './storage';
-import { type Account, api, syncAsset, syncProject, pullProject, CloudError } from './cloud';
+import { type Account, api, syncAsset, pullProject } from './cloud';
 import { checkFile, supported } from './archive';
 import { safeExport, readableBytes } from './actions';
 const SourceEditor = lazy(() => import('./SourceEditor'));
@@ -221,9 +224,13 @@ export default function Editor({
   const latest = useRef(p);
   latest.current = p;
   const [selected, setSelected] = useState('profile'),
-    [leftTab, setLeftTab] = useState('sections'),
+    [leftTab, setLeftTab] = useState(
+      () => sessionStorage.getItem('openfolio-workspace') || 'sections',
+    ),
     [rightTab, setRightTab] = useState('content'),
-    [mobileTab, setMobileTab] = useState('preview'),
+    [mobileTab, setMobileTab] = useState(
+      sessionStorage.getItem('openfolio-workspace') ? 'sections' : 'preview',
+    ),
     [fullscreen, setFullscreen] = useState(false),
     [saveStatus, setSaveStatus] = useState('Saved locally'),
     [working, setWorking] = useState(false),
@@ -244,8 +251,16 @@ export default function Editor({
   useEffect(() => {
     void storage.preference('sync-new-files', true).then(setSyncNewFiles);
   }, []);
+  useEffect(() => {
+    sessionStorage.removeItem('openfolio-workspace');
+  }, []);
+  useEffect(() => {
+    const update = () => setAssetTick((n) => n + 1);
+    window.addEventListener('project-storage', update);
+    return () => window.removeEventListener('project-storage', update);
+  }, []);
+  useEffect(() => registerProjectFlush(() => storage.saveProject(latest.current)), []);
   const itemDrag = useRef('');
-  const syncQueue = useRef<Promise<void>>(Promise.resolve());
   const manifestKey = JSON.stringify(p.assets);
   const run = async (fn: () => Promise<void>) => {
     setWorking(true);
@@ -355,6 +370,7 @@ export default function Editor({
     );
   const categories = [
     ['overview', 'Overview', 'sections components'],
+    ['metadata', 'Metadata', 'website settings embed favicon title description deployment'],
     [
       'profile',
       'Profile',
@@ -405,7 +421,7 @@ export default function Editor({
     const left = document.querySelector('.studio-left');
     if (left) leftScroll.current[category] = left.scrollTop;
     setCategory(next);
-    setLeftTab(next === 'assets' ? 'assets' : next === 'code' ? 'source' : 'sections');
+
     setRightTab(
       ['background', 'layout', 'typography', 'footer'].includes(next)
         ? 'design'
@@ -523,30 +539,15 @@ export default function Editor({
       confirm(
         'Also remove the synchronized cloud copy? Copies used by other cloud projects will be retained.',
       );
-    const next = await storage.deleteProjectAsset(latest.current, id);
+    const next = await storage.deleteProjectAsset(latest.current, id, removeCloud);
     latest.current = next;
     setHistory({ past: [], present: next, future: [] });
     setAssetTick((n) => n + 1);
-    if (removeCloud && account && next.cloud) {
-      try {
-        await syncQueue.current;
-        const current = await api<Account>('/me');
-        const synced = await syncProject(latest.current, current);
-        setCloud(synced.cloud);
-        await api(
-          `/assets/${id}?projectId=${p.id}`,
-          { method: 'DELETE', headers: { 'x-workspace-generation': current.generation } },
-          current,
-        );
-        await refreshAccount();
-      } catch (error) {
-        notify(
-          `Deleted locally. ${error instanceof Error ? error.message : 'Cloud copy could not be removed.'}`,
-        );
-        return;
-      }
-    }
-    notify('Asset deleted. Its references, preview, and local backup state were updated.');
+    notify(
+      removeCloud
+        ? 'Asset deleted locally. Cloud removal is queued and will resume when connected; shared copies are protected.'
+        : 'Asset deleted. Its references, preview, and local backup state were updated.',
+    );
   };
   const section = p.config.sections.find((s) => s.id === selected);
   const sectionEdit = (fn: (s: Section) => void) =>
@@ -591,36 +592,17 @@ export default function Editor({
     setMobileTab('properties');
   };
   const sync = async () => {
-    await syncQueue.current;
     const a = await ensureConsent();
     if (!a) return;
-    try {
-      const snapshot = latest.current;
-      const synced = await syncProject(snapshot, a);
-      setCloud(synced.cloud);
-      for (const asset of await storage.getAssets(p.id)) {
-        if (
-          asset.blob &&
-          latest.current.assets.some((meta) => meta.id === asset.meta.id) &&
-          !latest.current.deletedAssetIds?.includes(asset.meta.id) &&
-          asset.syncEnabled !== false &&
-          !a.assets.some((m) => m.id === asset.meta.id && m.ready && m.hash === asset.hash)
-        ) {
-          const current = await api<Account>('/me');
-          await syncAsset(p.id, asset.meta.id, current);
-        }
-      }
-      await refreshAccount();
-      setAssetTick((n) => n + 1);
-      notify('Project synchronized. File status shows which assets are available in cloud.');
-    } catch (e) {
-      if (e instanceof CloudError && e.code === 'REVISION_CONFLICT') {
-        await storage.cloneProject(latest.current, `${p.title.slice(0, 70)} — sync conflict`);
-        notify(
-          'Both versions are safe. A separate local conflict copy was created. Use “Download cloud version” to review the other device’s changes.',
-        );
-      } else throw e;
-    }
+    const snapshot = await storage.saveProject(
+      {
+        ...latest.current,
+        cloud: { revision: 0, generation: a.generation, hash: '' },
+      },
+      { enableCloud: true },
+    );
+    setCloud(snapshot.cloud);
+    notify('Cloud saving enabled. Changes and eligible files now save automatically.');
   };
   const upload = async (file: File, replaceId?: string) => {
     if (replaceId && latest.current.deletedAssetIds?.includes(replaceId))
@@ -629,8 +611,14 @@ export default function Editor({
     const previous = replaceId ? await storage.getAsset(p.id, replaceId) : undefined;
     const syncEnabled = previous?.syncEnabled ?? syncNewFiles;
     const hash = await storage.fingerprint(file);
+    const versioned = !!(
+      replaceId &&
+      previous?.blob &&
+      previous.hash !== hash &&
+      account?.assets.some((a) => a.id === replaceId)
+    );
     const meta = {
-      id: replaceId || newId(),
+      id: versioned ? newId() : replaceId || newId(),
       name: file.name.slice(0, 180),
       mime,
       size: file.size,
@@ -654,44 +642,21 @@ export default function Editor({
     next.assets.push(meta);
     next.updatedAt = new Date().toISOString();
     edit((project) => {
-      project.assets = next.assets;
+      if (versioned && replaceId) {
+        const remap = (value: unknown): unknown =>
+          Array.isArray(value)
+            ? value.map(remap)
+            : value && typeof value === 'object'
+              ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, remap(v)]))
+              : value === replaceId
+                ? meta.id
+                : value;
+        project.config = remap(project.config) as Config;
+      }
+      project.assets = next.assets.filter((a) => !versioned || a.id !== replaceId);
     });
-    await storage.saveProject(next);
+    await storage.saveProject(latest.current);
     setAssetTick((n) => n + 1);
-    if (next.cloud && account && syncEnabled) {
-      setTimeout(() => {
-        syncQueue.current = syncQueue.current
-          .catch(() => undefined)
-          .then(async () => {
-            if (latest.current.deletedAssetIds?.includes(meta.id)) return;
-            try {
-              const a = await api<Account>('/me');
-              if (latest.current.deletedAssetIds?.includes(meta.id)) return;
-              if (a.assets.some((x) => x.id === meta.id && x.hash !== meta.hash)) {
-                notify(
-                  'Replacement saved locally. Remove its previous cloud copy before synchronizing.',
-                );
-                return;
-              }
-              const saved = await syncProject(latest.current, a);
-              setCloud(saved.cloud);
-              if (latest.current.deletedAssetIds?.includes(meta.id)) return;
-              await syncAsset(p.id, meta.id, a);
-              await refreshAccount();
-              setAssetTick((n) => n + 1);
-            } catch (error) {
-              const local = await storage.getAsset(p.id, meta.id);
-              if (local && !latest.current.deletedAssetIds?.includes(meta.id)) {
-                await storage.updateAssetStatus(p.id, meta.id, hash, 'failed');
-                notify(
-                  `${error instanceof Error ? error.message : 'Cloud synchronization failed.'} Your file is saved locally.`,
-                );
-                setAssetTick((n) => n + 1);
-              }
-            }
-          });
-      }, 0);
-    }
     return meta.id;
   };
   const assetSelect = (
@@ -723,6 +688,7 @@ export default function Editor({
     <PaletteContext.Provider value={projectColors(p.config)}>
       <main
         data-category={category}
+        data-workspace={leftTab}
         className={`studio ${fullscreen ? 'fullscreen' : ''} mobile-${mobileTab}`}
       >
         <header className="studio-header">
@@ -758,24 +724,9 @@ export default function Editor({
                 })
               }
             />
-            <span className={saveStatus === 'Save failed' ? 'error' : ''}>
-              <span className="live-dot" />
-              {saveStatus}
-            </span>
+            <SaveStatus id={p.id} local={saveStatus} account={account} />
           </div>
           <div className="studio-actions">
-            <button
-              className="button outline small"
-              aria-label="Save project"
-              onClick={() =>
-                void run(async () => {
-                  await storage.saveProject(latest.current);
-                  setSaveStatus('Saved locally');
-                })
-              }
-            >
-              Save
-            </button>
             <button
               className="icon-button"
               aria-label="Undo"
@@ -792,14 +743,14 @@ export default function Editor({
             >
               <Redo2 size={17} />
             </button>
-            {account ? (
+            {account && !p.cloud ? (
               <button
                 className="button outline small sync-button"
                 disabled={working}
                 onClick={() => void run(sync)}
               >
                 <Cloud size={15} />
-                <span>{p.cloud ? 'Sync changes' : 'Sync to cloud'}</span>
+                <span>{'Enable cloud saving'}</span>
               </button>
             ) : (
               <span className="local-pill">
@@ -811,9 +762,9 @@ export default function Editor({
               disabled={working}
               onClick={() =>
                 void run(async () => {
-                  projectSchema.parse(p);
-                  await storage.saveProject(p);
-                  await safeExport(p);
+                  projectSchema.parse(latest.current);
+                  const snapshot = await storage.saveProject(latest.current);
+                  await safeExport(snapshot);
                 })
               }
             >
@@ -822,6 +773,27 @@ export default function Editor({
             </button>
           </div>
         </header>
+        <nav className="workspace-navigation" aria-label="Editor workspace">
+          {[
+            ['sections', 'Sections'],
+            ['assets', 'Assets'],
+            ['source', 'Source code'],
+            ['settings', 'Website settings'],
+          ].map(([id, label]) => (
+            <button
+              key={id}
+              className={leftTab === id ? 'active' : ''}
+              aria-pressed={leftTab === id}
+              onClick={() => {
+                setLeftTab(id);
+                setMobileTab(id === 'settings' ? 'properties' : 'sections');
+                if (id === 'settings') chooseCategory('metadata');
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
         <nav className="category-navigation" aria-label="Editor categories">
           <input
             aria-label="Search settings"
@@ -829,11 +801,87 @@ export default function Editor({
             value={settingsSearch}
             onChange={(e) => setSettingsSearch(e.target.value)}
           />
+          {settingsSearch.trim() && (
+            <div className="settings-results" role="list" aria-label="Settings search results">
+              {searchSettings(settingsSearch).map((result) => (
+                <button
+                  key={result.category + result.label}
+                  onClick={() => {
+                    chooseCategory(result.category);
+                    setSettingsSearch('');
+                    setTimeout(() => {
+                      const labels = [
+                        ...document.querySelectorAll<HTMLElement>(
+                          '.studio-right .field label, .studio-right label.field, .studio-right label.toggle',
+                        ),
+                      ];
+                      const label = labels.find((n) =>
+                        (n.textContent || '')
+                          .trim()
+                          .toLowerCase()
+                          .startsWith(result.label.toLowerCase()),
+                      );
+                      if (label) {
+                        let node: HTMLElement | null = label;
+                        while (node) {
+                          if (node instanceof HTMLDetailsElement) node.open = true;
+                          node = node.parentElement;
+                        }
+                        label.scrollIntoView({ block: 'center', behavior: 'smooth' });
+                        const control =
+                          label instanceof HTMLLabelElement && label.htmlFor
+                            ? document.getElementById(label.htmlFor)
+                            : label.querySelector('input,textarea,select,button') ||
+                              label.parentElement?.querySelector('input,textarea,select,button');
+                        const named = [
+                          ...document.querySelectorAll<HTMLElement>(
+                            '.studio-right input[aria-label],.studio-right textarea[aria-label],.studio-right select[aria-label]',
+                          ),
+                        ].find(
+                          (n) =>
+                            n.getAttribute('aria-label')?.toLowerCase() ===
+                            result.label.toLowerCase(),
+                        );
+                        const focusable =
+                          named ||
+                          (control?.matches('input,textarea,select,button')
+                            ? control
+                            : control?.querySelector('input,textarea,select,button'));
+                        (focusable as HTMLElement | null)?.focus({ preventScroll: true });
+                        label.classList.add('setting-highlight');
+                        setTimeout(() => label.classList.remove('setting-highlight'), 1600);
+                      } else {
+                        const named = [
+                          ...document.querySelectorAll<HTMLElement>('.studio-right [aria-label]'),
+                        ].find((n) => n.getAttribute('aria-label') === result.label);
+                        if (named) {
+                          let node: HTMLElement | null = named;
+                          while (node) {
+                            if (node instanceof HTMLDetailsElement) node.open = true;
+                            node = node.parentElement;
+                          }
+                          named.scrollIntoView({ block: 'center' });
+                          named.focus();
+                        } else
+                          notify(
+                            result.category === 'buttons'
+                              ? 'Add or select a button to edit this setting.'
+                              : `Open ${result.label} after selecting its media type or mode in this category.`,
+                          );
+                      }
+                    }, 100);
+                  }}
+                >
+                  {result.label}
+                  <small>{result.category}</small>
+                </button>
+              ))}
+              {!searchSettings(settingsSearch).length && <p>No matching settings.</p>}
+            </div>
+          )}
           <div>
             {categories
-              .filter(([, label, keywords]) =>
-                (label + ' ' + keywords).toLowerCase().includes(settingsSearch.toLowerCase()),
-              )
+              .filter(([id]) => !['assets', 'code', 'metadata'].includes(id))
               .map(([id, label]) => (
                 <button
                   key={id}
@@ -847,29 +895,6 @@ export default function Editor({
           </div>
         </nav>
         <aside className="studio-left">
-          <div className="panel-tabs">
-            {[
-              ['sections', Layers],
-              ['assets', FolderOpen],
-              ['source', Code2],
-            ].map(([name, Icon]) => {
-              const I = Icon as typeof Layers;
-              return (
-                <button
-                  key={String(name)}
-                  className={leftTab === name ? 'active' : ''}
-                  onClick={() => {
-                    setLeftTab(String(name));
-                    if (name === 'assets') setCategory('assets');
-                    if (name === 'source') setCategory('code');
-                  }}
-                >
-                  <I size={15} />
-                  {String(name)}
-                </button>
-              );
-            })}
-          </div>
           {leftTab === 'sections' ? (
             <>
               <div className="panel-heading">
@@ -1120,6 +1145,7 @@ export default function Editor({
                           onChange={(value) =>
                             void run(async () => {
                               await storage.saveAsset({ ...a, syncEnabled: value });
+                              if (value) await storage.queueProject(p.id);
                               setAssetTick((n) => n + 1);
                             })
                           }
@@ -1181,7 +1207,14 @@ export default function Editor({
                                     },
                                     account,
                                   );
+                                  if (a)
+                                    await storage.saveAsset({
+                                      ...a,
+                                      syncEnabled: false,
+                                      status: 'local',
+                                    });
                                   await refreshAccount();
+                                  setAssetTick((n) => n + 1);
                                 }
                               })
                             }
@@ -1202,6 +1235,18 @@ export default function Editor({
                   );
                 })}
             </>
+          ) : leftTab === 'settings' ? (
+            <div className="panel-help">
+              <h3>Website settings</h3>
+              <p>
+                Set the title, description, social card, deployment URL and favicon in the
+                properties panel.
+              </p>
+              <SaveStatus id={p.id} account={account} />
+              <button className="button outline" onClick={() => chooseCategory('metadata')}>
+                Open metadata settings
+              </button>
+            </div>
           ) : (
             <Suspense fallback={<p className="panel-help">Loading source editor…</p>}>
               <SourceEditor
@@ -1241,7 +1286,19 @@ export default function Editor({
             <h2>{categories.find(([id]) => id === category)?.[1] || 'Properties'}</h2>
           </div>
           <div className="properties" data-category={category}>
-            {category === 'assets' ? (
+            {category === 'metadata' ? (
+              <MetadataControls
+                project={p}
+                urls={urls}
+                select={assetSelect}
+                onChange={(recipe) =>
+                  edit((project) => {
+                    project.config.metadata ||= {};
+                    recipe(project.config.metadata);
+                  })
+                }
+              />
+            ) : category === 'assets' ? (
               <div className="empty-state">
                 <h3>Project files</h3>
                 <p>
@@ -1801,6 +1858,26 @@ export default function Editor({
                         }),
                       p.config.background.type === 'image' ? 'image/' : 'video/',
                     )}
+                  <Select
+                    label="Background sizing"
+                    options={['cover', 'contain', 'stretch']}
+                    value={p.config.background.fit || 'cover'}
+                    onChange={(v) =>
+                      change('background', (x) => {
+                        x.fit = v;
+                      })
+                    }
+                  />
+                  <Select
+                    label="Background behavior"
+                    options={['fixed', 'scroll']}
+                    value={p.config.background.attachment || 'fixed'}
+                    onChange={(v) =>
+                      change('background', (x) => {
+                        x.attachment = v;
+                      })
+                    }
+                  />
                   <Range
                     label="Background blur"
                     value={p.config.background.blur}
@@ -2306,7 +2383,7 @@ export default function Editor({
               <div className="editor-cloud">
                 <Cloud size={16} />
                 <p>
-                  Cloud revision {p.cloud.revision}
+                  Automatic cloud saving
                   <br />
                   {account.active
                     ? `Expires ${new Date(account.retention.expiresAt).toLocaleString()}`
@@ -2318,20 +2395,22 @@ export default function Editor({
                     void run(async () => {
                       if (
                         confirm(
-                          'Download the cloud version? Your current local version will be preserved as a separate project.',
+                          'Open the latest cloud version? Unsent local edits will be preserved.',
                         )
                       ) {
+                        await storage.saveProject(latest.current);
                         const incoming = await pullProject(p.id, await api<Account>('/me'));
+                        latest.current = incoming;
                         setHistory({ past: [], present: incoming, future: [] });
                         setAssetTick((n) => n + 1);
                         notify(
-                          'Cloud version loaded. Your earlier local version was kept as a separate copy.',
+                          'Cloud project opened. Any divergent local work was preserved for review.',
                         );
                       }
                     })
                   }
                 >
-                  Download cloud version <Download size={13} />
+                  Review cloud version <Cloud size={13} />
                 </button>
               </div>
             )}

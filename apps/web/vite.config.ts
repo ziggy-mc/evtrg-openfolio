@@ -5,6 +5,7 @@ import { VitePWA } from 'vite-plugin-pwa';
 export default defineConfig(({ mode }) => {
   const env = loadEnvironment(mode, 'apps/web').env;
   return {
+    define: { __APP_BUILD__: JSON.stringify(process.env.APP_BUILD_NUMBER || 'dev') },
     plugins: [
       react(),
       VitePWA({

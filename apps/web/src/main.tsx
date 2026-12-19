@@ -1,4 +1,10 @@
-import React, { Suspense, lazy, useEffect, useState } from 'react';
+import { registerSW } from 'virtual:pwa-register';
+import { flushProject } from './flush';
+import { CloudProjects } from './components/CloudProjects';
+import { startAutoSync } from './sync';
+import { Notifications, type Notice } from './components/Notifications';
+import { appBuild } from './build';
+import React, { Suspense, lazy, useEffect, useState, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   ArrowUpRight,
@@ -56,13 +62,43 @@ class Boundary extends React.Component<{ children: React.ReactNode }, { error: s
 function App() {
   const [path, setPath] = useState(location.pathname),
     [menu, setMenu] = useState(false),
-    [message, setMessage] = useState(''),
+    [message, setMessage] = useState<Notice>(),
     [projects, setProjects] = useState<LocalProject[]>([]),
     [account, setAccount] = useState<Account>(),
     [server, setServer] = useState<ServerConfig>(),
     [busy, setBusy] = useState(false),
-    [storageWarning, setStorageWarning] = useState(false);
-  const notify = (value: string) => setMessage(value);
+    [storageWarning, setStorageWarning] = useState(false),
+    [updateReady, setUpdateReady] = useState(false);
+  const updateSW = useRef<(reload?: boolean) => Promise<void>>(async () => {});
+  useEffect(() => {
+    updateSW.current = registerSW({ onNeedRefresh: () => setUpdateReady(true) });
+  }, []);
+  const notify = (value: string) =>
+    setMessage((old) =>
+      old?.text === value
+        ? old
+        : {
+            text: value,
+            id: Date.now(),
+            severity: /failed|error|could not|conflict/i.test(value)
+              ? 'error'
+              : /quota|unavailable|only.*device|full|warning/i.test(value)
+                ? 'warning'
+                : /saved|imported|deleted|created|activated|synchronized/i.test(value)
+                  ? 'success'
+                  : 'info',
+          },
+    );
+  useEffect(() => {
+    if (!account?.consent) return;
+    return startAutoSync(
+      account.generation,
+      () => {
+        void refreshAccount();
+      },
+      notify,
+    );
+  }, [account?.generation, account?.consent]);
   const navigate = (to: string) => {
     history.pushState({}, '', to);
     setPath(to);
@@ -78,6 +114,19 @@ function App() {
     } catch {
       setAccount(undefined);
     }
+  };
+  const openProject = async (p: LocalProject) => {
+    if (p.cloud && account && navigator.onLine) {
+      try {
+        await pullProject(p.id, account);
+        await refresh();
+      } catch {
+        notify(
+          'Cloud is unavailable. Opening your saved local copy; pending changes remain queued.',
+        );
+      }
+    }
+    navigate(`/builder/${p.id}`);
   };
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);
@@ -101,7 +150,19 @@ function App() {
         if (s.cloud) await refreshAccount();
       })
       .catch(() => undefined);
-    return () => window.removeEventListener('popstate', pop);
+    const reconnect = () => {
+      void api<ServerConfig>('/config')
+        .then(async (s) => {
+          setServer(s);
+          if (s.cloud) await refreshAccount();
+        })
+        .catch(() => undefined);
+    };
+    window.addEventListener('online', reconnect);
+    return () => {
+      window.removeEventListener('popstate', pop);
+      window.removeEventListener('online', reconnect);
+    };
   }, []);
   useEffect(() => {
     if (path === '/dashboard' && account)
@@ -144,6 +205,12 @@ function App() {
   };
   const editorId = path.startsWith('/builder/') ? path.split('/')[2] : undefined;
   const selected = projects.find((p) => p.id === editorId);
+  useEffect(() => {
+    if (!editorId || selected || !account?.projects.some((p) => p.id === editorId)) return;
+    void pullProject(editorId, account)
+      .then(refresh)
+      .catch((e) => notify(e instanceof Error ? e.message : 'Cloud project could not be opened.'));
+  }, [editorId, selected?.id, account?.generation]);
   const Link = ({
     to,
     children,
@@ -201,14 +268,26 @@ function App() {
           </div>
         </header>
       )}
-      {message && (
-        <div className="notification" role="status">
-          <span>{message}</span>
-          <button aria-label="Dismiss notification" onClick={() => setMessage('')}>
-            <X size={16} />
+      {updateReady && (
+        <div className="update-notice" role="status">
+          <span>A new builder version is ready.</span>
+          <button
+            className="button small outline"
+            onClick={() =>
+              void run(async () => {
+                await flushProject();
+                await updateSW.current(true);
+              })
+            }
+          >
+            Save & update
+          </button>
+          <button className="tiny-button" onClick={() => setUpdateReady(false)}>
+            Later
           </button>
         </div>
       )}
+      <Notifications notice={message} dismiss={() => setMessage(undefined)} />
       {busy && (
         <div className="busy" role="status">
           Working… Your local files stay on this device.
@@ -234,8 +313,8 @@ function App() {
           <main className="document">
             <h1>Opening your project</h1>
             <p>
-              If this project isn’t in this browser, download it from your cloud workspace or import
-              a backup.
+              Open this project from your cloud workspace, or import a backup if it is stored
+              elsewhere.
             </p>
             <button onClick={() => navigate('/dashboard')}>Open my projects</button>
           </main>
@@ -570,7 +649,7 @@ function App() {
                 <button
                   className="project-image"
                   aria-label={`Edit ${p.title}`}
-                  onClick={() => navigate(`/builder/${p.id}`)}
+                  onClick={() => void run(() => openProject(p))}
                   style={{
                     background: `linear-gradient(135deg,${p.config.background.color},${p.config.background.color2})`,
                   }}
@@ -599,7 +678,7 @@ function App() {
                     <span>· {p.cloud ? 'Cloud linked' : 'Local only'}</span>
                   </p>
                   <div className="tile-actions">
-                    <button onClick={() => navigate(`/builder/${p.id}`)}>
+                    <button onClick={() => void run(() => openProject(p))}>
                       Edit <ArrowUpRight size={13} />
                     </button>
                     <button
@@ -608,6 +687,13 @@ function App() {
                       onClick={() => void run(() => safeExport(p))}
                     >
                       <Download size={16} />
+                    </button>
+                    <button
+                      aria-label={`Download backup ${p.title}`}
+                      title="Download editable backup"
+                      onClick={() => void run(() => safeExport(p, true))}
+                    >
+                      Backup
                     </button>
                     <button
                       title="Duplicate project"
@@ -678,37 +764,21 @@ function App() {
             </div>
             {account ? (
               <>
+                <p className="fine-print">Application build {appBuild}</p>
                 <CloudSummary account={account} />
-                <div className="cloud-projects">
-                  {account.projects.map((p) => (
-                    <div key={p.id}>
-                      <span>
-                        <strong>{p.title}</strong>
-                        <small>
-                          Revision {p.revision} · {new Date(p.updatedAt).toLocaleString()}
-                        </small>
-                      </span>
-                      <button
-                        className="button outline small"
-                        onClick={() =>
-                          void run(async () => {
-                            const local = await pullProject(p.id, account);
-                            await refresh();
-                            navigate(`/builder/${local.id}`);
-                            notify(
-                              'Cloud version downloaded. Any previous local version was kept as a separate copy.',
-                            );
-                          })
-                        }
-                      >
-                        <Download size={14} /> Open on this device
-                      </button>
-                    </div>
-                  ))}
-                </div>
+                <CloudProjects
+                  account={account}
+                  run={run}
+                  refresh={async () => {
+                    await refresh();
+                    await refreshAccount();
+                  }}
+                  open={(id) => navigate(`/builder/${id}`)}
+                />
                 <p className="fine-print">
-                  Saving to cloud is always explicit. Existing local projects are never uploaded
-                  automatically. Use “Sync to cloud” in a project to opt in.
+                  Enable cloud saving once for a project. Its changes and eligible files then sync
+                  automatically, including after you reconnect. Other local projects stay on this
+                  device.
                 </p>
               </>
             ) : (
@@ -745,6 +815,7 @@ function App() {
                   <LogOut size={14} /> Sign out
                 </button>
               </div>
+              <p className="fine-print">Application build {appBuild}</p>
               <CloudSummary account={account} />
               <section className="settings-card">
                 <h2>Extended Retention</h2>
@@ -845,7 +916,9 @@ function App() {
                               },
                               account,
                             );
+                            await storage.detachCloud(p.id);
                             await refreshAccount();
+                            await refresh();
                           });
                       }}
                     >
@@ -925,6 +998,7 @@ function App() {
             </a>
           </div>
           <div className="footer-bottom">
+            <span>Build {appBuild}</span>
             <span>Built for ownership. Designed for everyone.</span>
             <span>NO ADS. NO TRACKING. JUST YOU.</span>
           </div>

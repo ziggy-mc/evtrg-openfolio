@@ -6,6 +6,7 @@ import {
   saveAsset,
   getAssets,
   getProject,
+  getSyncJob,
   listProjects,
   deleteProject,
   setPreference,
@@ -168,6 +169,7 @@ it('does not resurrect permanently deleted asset references when downloading an 
   expect(downloaded.assets).toEqual([]);
   expect(downloaded.config.profile.avatar).toBeUndefined();
   expect(downloaded.deletedAssetIds).toContain(id);
+  expect(await getSyncJob(local.id)).toBeDefined();
   expect(await getAssets(local.id)).toEqual([]);
 });
 
@@ -200,4 +202,67 @@ it('ignores an upload response arriving after permanent local deletion', async (
   expect(await pending).toBe(false);
   expect(await getAssets(p.id)).toEqual([]);
   expect((await getProject(p.id))?.assets).toEqual([]);
+});
+
+it('ignores an older cloud response after a newer acknowledgement was saved locally', async () => {
+  const p = newProject();
+  const a = account();
+  await saveProject({ ...p, cloud: { revision: 3, generation: a.generation, hash: 'new' } });
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+    new Response(
+      JSON.stringify({
+        document: { ...p, title: 'Stale response' },
+        revision: 2,
+        hash: 'old',
+        generation: a.generation,
+      }),
+      { status: 200 },
+    ),
+  );
+  expect((await pullProject(p.id, a)).title).toBe(p.title);
+  expect((await getProject(p.id))?.cloud?.revision).toBe(3);
+  expect(await listProjects()).toHaveLength(1);
+});
+
+it('keeps a local edit typed while remote media is downloading', async () => {
+  const p = newProject(),
+    a = account();
+  const blob = new Blob(['image']);
+  const meta = {
+    id: newId(),
+    name: 'remote.png',
+    mime: 'image/png',
+    size: blob.size,
+    hash: await fingerprint(blob),
+  };
+  p.assets = [meta];
+  const initial = await saveProject({
+    ...p,
+    cloud: { revision: 1, generation: a.generation, hash: 'old' },
+  });
+  a.assets = [{ ...meta, hash: meta.hash, ready: true, projectId: p.id }];
+  let release: (value: Response) => void = () => {};
+  const response = new Promise<Response>((resolve) => {
+    release = resolve;
+  });
+  const remote = vi
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(async (input) =>
+      String(input).includes('/assets/')
+        ? response
+        : new Response(
+            JSON.stringify({ document: p, revision: 2, hash: 'new', generation: a.generation }),
+            { status: 200 },
+          ),
+    );
+  const pending = pullProject(p.id, a);
+  await vi.waitFor(() => expect(remote).toHaveBeenCalledTimes(2));
+  await saveProject({
+    ...initial,
+    title: 'Typed while downloading',
+    updatedAt: new Date().toISOString(),
+  });
+  release(new Response(blob));
+  expect((await pending).title).toBe('Typed while downloading');
+  expect((await getProject(p.id))?.title).toBe('Typed while downloading');
 });

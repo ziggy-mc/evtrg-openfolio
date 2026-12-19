@@ -18,7 +18,12 @@ export class ApiError extends Error {
     super(message);
   }
 }
-export type CloudProject = { document: Project; revision: number; hash: string };
+export type CloudProject = {
+  document: Project;
+  revision: number;
+  hash: string;
+  receipts?: { id: string; hash: string }[];
+};
 export type CloudAsset = {
   id: string;
   fileId?: string;

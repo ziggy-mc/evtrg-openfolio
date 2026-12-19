@@ -2,7 +2,7 @@
 
 ## Modules
 
-- `apps/web`: React/TypeScript/Vite SPA; lazy editor and source editor; IndexedDB persistence; ZIP import/export; optional explicit cloud sync.
+- `apps/web`: React/TypeScript/Vite SPA; lazy editor and source editor; IndexedDB persistence; ZIP import/export; opt-in automatic cloud saving backed by an IndexedDB outbox.
 - `packages/shared`: versioned Zod schemas, original templates, portable website renderer, standalone server source, pure retention state machine, central branding.
 - `apps/api`: Express/TypeScript API; MongoDB store and CAS mutations; Discord OAuth; sessions; filesystem assets; retention worker.
 - `scripts`: interactive setup and minimal aggregate maintenance commands.
@@ -17,7 +17,7 @@ No microservices, payment infrastructure, public user-site hosting, or AI genera
 4. File is renamed atomically into the account/generation namespace, then marked ready. Only ready assets in a live authorized workspace can be delivered. Failed writes roll back the reservation.
 5. Cleanup rotates expired generations and clears metadata first, then removes their files. Orphan collection handles crash remnants and pending reservations after a grace period. No public filesystem alias exists.
 
-Uploads are immutable by ID in cloud storage. Local replacement retains its stable reference; remove the old cloud file explicitly before synchronizing that replacement. A file shared by duplicated project manifests is retained when another referencing cloud project remains. Removing a synchronized file explicitly can produce placeholders in any referencing project; it never deletes local blobs.
+Uploads are immutable by ID in cloud storage. Replacing an already synchronized file assigns a fresh immutable ID and moves references in that local project; other cloud projects keep their original media. Re-uploading a missing original retains its stable reference. A file shared by duplicated project manifests is retained when another referencing cloud project remains. Removing a synchronized file explicitly can produce placeholders in any referencing project; it never deletes local blobs.
 
 ## Preview and custom code
 
@@ -38,3 +38,11 @@ Discord is the only identity provider; there is no password database. Scopes are
 Cloud workspaces expire on reads and on worker scans. Generation tokens stop stale clients from recreating expired workspaces. CAS revision checks preserve conflicting cloud content. Local copies are never deleted by cloud APIs. A deliberate user request is required to activate extended protection or transition in its final window; background `/me` requests do not do either.
 
 No advertising, analytics, fingerprinting, mandatory branding, or external platform dependencies are embedded in base exports. Optional user-added remote links/embeds/code are documented. Hosting provider/Discord logs and operator backups are governed by their policies. See BACKUPS.md for deletion semantics.
+
+## Automatic saving and revisions
+
+Local content and its pending sync entry commit together in IndexedDB v2. Local revisions count persisted meaningful content changes, excluding device/cloud metadata and timestamps. Stable, sorted content serialization is shared by browser and API. The outbox records a mutation ID, target revision/hash, retry state, and renewable cross-tab lease. Requests time out in 30 seconds; leases expire after 45 seconds and renew between requests. Network failures back off up to 60 seconds, reconnect/focus wakes the queue, and page exit releases owned leases where the browser permits. A crashed page may leave a lease until expiry. Blocked authorization/quota or conflicting writes have explicit recovery controls.
+
+Server writes compare meaningful content before revision checks and keep a bounded receipt history for save retries. Duplicate or unchanged saves never advance the server revision or retention clock. Acknowledgements merge cloud metadata into the current local version without replacing newer content. Cloud pulls reject stale revisions and check the local content hash again after downloading files. Removing cloud linkage records a device-only opt-out marker so stale editor state cannot silently recreate a deleted cloud project.
+
+Production builds generate a monotonic, time-based build number (with a local counter for same-second builds), commit identifier, and timestamp in `build-info.json`; the compiled UI displays that build. This application build is separate from local and cloud project revisions. Waiting service-worker updates offer Save & update, which flushes the active editor before activation.

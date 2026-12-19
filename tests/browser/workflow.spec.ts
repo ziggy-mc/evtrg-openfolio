@@ -6,9 +6,13 @@ const png = Buffer.from(
   'base64',
 );
 const category = (page: import('@playwright/test').Page, name: string) =>
-  page
-    .getByRole('navigation', { name: 'Editor categories' })
-    .getByRole('button', { name, exact: true });
+  ['Assets', 'Advanced code'].includes(name)
+    ? page
+        .getByRole('navigation', { name: 'Editor workspace' })
+        .getByRole('button', { name: name === 'Assets' ? 'Assets' : 'Source code', exact: true })
+    : page
+        .getByRole('navigation', { name: 'Editor categories' })
+        .getByRole('button', { name, exact: true });
 async function create(page: import('@playwright/test').Page) {
   await page.goto('/');
   await page.getByRole('button', { name: 'Continue as Guest' }).click();
@@ -108,7 +112,8 @@ test('all categories remain accessible and visual edits preserve the preview doc
     'Profile',
   ]) {
     await category(page, name).click();
-    await expect(page.locator('.context-heading h2')).toHaveText(name);
+    if (!['Assets', 'Advanced code'].includes(name))
+      await expect(page.locator('.context-heading h2')).toHaveText(name);
   }
   const frame = page.frames().find((f) => f.name() === '' && f.parentFrame())!;
   await frame.waitForSelector('.name');

@@ -1,3 +1,4 @@
+import { projectContent } from '../../../packages/shared/src/project-content';
 import { openDB, type DBSchema } from 'idb';
 import { applyAssetTombstones, removeAssetReferences } from '../../../packages/shared/src/assets';
 import { type LocalProject, type AssetMeta, newId } from '../../../packages/shared/src/schema';
@@ -11,13 +12,32 @@ export type LocalAsset = {
   syncEnabled?: boolean;
   status: AssetStatus;
 };
+export type SyncJob = {
+  projectId: string;
+  mutationId: string;
+  localRevision: number;
+  hash: string;
+  status: 'pending' | 'syncing' | 'retry' | 'blocked' | 'conflict';
+  attempts: number;
+  nextAt: number;
+  error?: string;
+  leaseOwner?: string;
+  leaseUntil?: number;
+  deleteAssetIds?: string[];
+};
+export const storageChanged = () => {
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event('project-storage'));
+};
 interface Database extends DBSchema {
+  outbox: { key: string; value: SyncJob };
   projects: { key: string; value: LocalProject };
   assets: { key: string; value: LocalAsset; indexes: { project: string } };
   preferences: { key: string; value: unknown };
 }
-const db = openDB<Database>('openfolio', 1, {
-  upgrade(db) {
+const db = openDB<Database>('openfolio', 2, {
+  upgrade(db, oldVersion) {
+    if (oldVersion < 2) db.createObjectStore('outbox', { keyPath: 'projectId' });
+    if (oldVersion >= 1) return;
     db.createObjectStore('projects', { keyPath: 'id' });
     const assets = db.createObjectStore('assets', { keyPath: 'key' });
     assets.createIndex('project', 'projectId');
@@ -27,12 +47,144 @@ const db = openDB<Database>('openfolio', 1, {
 export const listProjects = async () =>
   (await (await db).getAll('projects')).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 export const getProject = async (id: string) => (await db).get('projects', id);
-export const saveProject = async (p: LocalProject) => {
-  await (await db).put('projects', p);
+export const saveProject = async (
+  input: LocalProject,
+  options: { remote?: boolean; expectedHash?: string | null; enableCloud?: boolean } = {},
+) => {
+  const hash = await fingerprint(new Blob([projectContent(input)]));
+  const tx = (await db).transaction(['projects', 'outbox'], 'readwrite');
+  const old = await tx.objectStore('projects').get(input.id);
+  if (
+    options.remote &&
+    old &&
+    ((options.expectedHash !== undefined && (old.localHash || null) !== options.expectedHash) ||
+      (old.cloud?.generation === input.cloud?.generation &&
+        (old.cloud?.revision || 0) > (input.cloud?.revision || 0)))
+  ) {
+    await tx.done;
+    return old;
+  }
+  if (!options.remote && old && old.updatedAt > input.updatedAt) {
+    await tx.done;
+    return old;
+  }
+  const same = old?.localHash === hash;
+  const cloud =
+    old?.cloudDisabled && !options.remote && !options.enableCloud
+      ? undefined
+      : !options.remote &&
+          !options.enableCloud &&
+          old?.cloud &&
+          (!input.cloud || old.cloud.revision >= input.cloud.revision)
+        ? old.cloud
+        : input.cloud;
+  const next: LocalProject = {
+    ...input,
+    cloud,
+    cloudDisabled:
+      options.enableCloud || options.remote ? false : old?.cloudDisabled || input.cloudDisabled,
+    localHash: hash,
+    localRevision: same ? old.localRevision : (old?.localRevision || 0) + 1,
+  };
+  if (options.remote && cloud)
+    next.cloud = {
+      ...cloud,
+      contentHash: cloud.contentHash || hash,
+      syncedLocalRevision:
+        !cloud.contentHash || cloud.contentHash === hash ? next.localRevision : undefined,
+    };
+  await tx.objectStore('projects').put(next);
+  if (next.cloud && hash !== next.cloud.contentHash) {
+    const previous = await tx.objectStore('outbox').get(input.id);
+    if (!previous || previous.hash !== hash)
+      await tx.objectStore('outbox').put({
+        projectId: input.id,
+        mutationId: newId(),
+        hash,
+        localRevision: next.localRevision || 1,
+        status: 'pending',
+        attempts: 0,
+        nextAt: 0,
+        leaseOwner: previous?.leaseOwner,
+        leaseUntil: previous?.leaseUntil,
+        deleteAssetIds: previous?.deleteAssetIds,
+      });
+  } else if (!next.cloud) await tx.objectStore('outbox').delete(input.id);
+  else if (options.remote) {
+    const pending = await tx.objectStore('outbox').get(input.id);
+    if (!pending?.deleteAssetIds?.length) await tx.objectStore('outbox').delete(input.id);
+    else
+      await tx.objectStore('outbox').put({
+        ...pending,
+        hash,
+        localRevision: next.localRevision || 1,
+        mutationId: pending.hash === hash ? pending.mutationId : newId(),
+        status: 'pending',
+        nextAt: 0,
+      });
+  }
+  await tx.done;
+  storageChanged();
+  return next;
 };
+export const listSyncJobs = async () => (await db).getAll('outbox');
+export const getSyncJob = async (id: string) => (await db).get('outbox', id);
+export async function retrySync(id: string) {
+  const tx = (await db).transaction('outbox', 'readwrite');
+  const job = await tx.store.get(id);
+  if (job) await tx.store.put({ ...job, status: 'pending', nextAt: 0, error: undefined });
+  await tx.done;
+  storageChanged();
+}
+export async function claimSync(id: string, owner: string) {
+  const tx = (await db).transaction('outbox', 'readwrite');
+  const job = await tx.store.get(id);
+  const now = Date.now();
+  if (
+    !job ||
+    job.nextAt > now ||
+    (job.leaseUntil || 0) > now ||
+    job.status === 'blocked' ||
+    job.status === 'conflict'
+  ) {
+    await tx.done;
+    return;
+  }
+  const next: SyncJob = { ...job, status: 'syncing', leaseOwner: owner, leaseUntil: now + 45000 };
+  await tx.store.put(next);
+  await tx.done;
+  storageChanged();
+  return next;
+}
+export async function finishSync(
+  job: SyncJob,
+  error?: { message: string; status: SyncJob['status'] },
+) {
+  const tx = (await db).transaction('outbox', 'readwrite');
+  const current = await tx.store.get(job.projectId);
+  if (current && current.leaseOwner === job.leaseOwner) {
+    if (current.mutationId === job.mutationId && !error) await tx.store.delete(job.projectId);
+    else
+      await tx.store.put({
+        ...current,
+        leaseOwner: undefined,
+        leaseUntil: 0,
+        status: current.mutationId !== job.mutationId ? 'pending' : error?.status || 'pending',
+        error: error?.message,
+        attempts: (current.attempts || 0) + 1,
+        nextAt:
+          current.mutationId !== job.mutationId
+            ? 0
+            : Date.now() + Math.min(60000, 1000 * 2 ** Math.min(current.attempts, 6)),
+      });
+  }
+  await tx.done;
+  storageChanged();
+}
 export const getAssets = async (id: string) => (await db).getAllFromIndex('assets', 'project', id);
 export const saveAsset = async (a: LocalAsset) => {
   await (await db).put('assets', a);
+  storageChanged();
 };
 export const getAsset = async (projectId: string, id: string) =>
   (await db).get('assets', `${projectId}:${id}`);
@@ -47,7 +199,8 @@ export const setPreference = async (key: string, value: unknown) => {
 export async function deleteProject(id: string) {
   const database = await db;
   const keys = await database.getAllKeysFromIndex('assets', 'project', id);
-  const tx = database.transaction(['projects', 'assets'], 'readwrite');
+  const tx = database.transaction(['projects', 'assets', 'outbox'], 'readwrite');
+  await tx.objectStore('outbox').delete(id);
   await tx.objectStore('projects').delete(id);
   for (const key of keys) await tx.objectStore('assets').delete(key);
   await tx.done;
@@ -60,6 +213,9 @@ export async function cloneProject(project: LocalProject, title = `${project.tit
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
     cloud: undefined,
+    cloudDisabled: undefined,
+    localRevision: undefined,
+    localHash: undefined,
   };
   const assets = await getAssets(project.id);
   await saveProject(p);
@@ -108,14 +264,36 @@ export async function fingerprint(blob: Blob) {
   ).join('');
 }
 
-export async function deleteProjectAsset(project: LocalProject, id: string) {
+export async function deleteProjectAsset(project: LocalProject, id: string, removeCloud = false) {
   const next = removeAssetReferences(project, id);
   next.updatedAt = new Date().toISOString();
-  const database = await db;
-  const tx = database.transaction(['projects', 'assets'], 'readwrite');
+  next.localHash = await fingerprint(new Blob([projectContent(next)]));
+  const tx = (await db).transaction(['projects', 'assets', 'outbox'], 'readwrite');
+  const old = await tx.objectStore('projects').get(project.id);
+  next.cloud = old?.cloudDisabled ? undefined : old?.cloud || next.cloud;
+  next.cloudDisabled = old?.cloudDisabled || next.cloudDisabled;
+  next.localRevision = (old?.localRevision || 0) + (old?.localHash === next.localHash ? 0 : 1);
   await tx.objectStore('projects').put(next);
   await tx.objectStore('assets').delete(`${project.id}:${id}`);
+  if (next.cloud) {
+    const previous = await tx.objectStore('outbox').get(project.id);
+    await tx.objectStore('outbox').put({
+      projectId: next.id,
+      mutationId: newId(),
+      localRevision: next.localRevision,
+      hash: next.localHash,
+      status: 'pending',
+      attempts: 0,
+      nextAt: 0,
+      leaseOwner: previous?.leaseOwner,
+      leaseUntil: previous?.leaseUntil,
+      deleteAssetIds: [
+        ...new Set([...(previous?.deleteAssetIds || []), ...(removeCloud ? [id] : [])]),
+      ],
+    });
+  }
   await tx.done;
+  storageChanged();
   return next;
 }
 
@@ -134,6 +312,7 @@ export async function updateAssetStatus(
   if (
     !project ||
     !current ||
+    ((status === 'pending' || status === 'synced') && current.syncEnabled === false) ||
     project.deletedAssetIds?.includes(id) ||
     !project.assets.some((a) => a.id === id) ||
     (current.hash && current.hash !== hash)
@@ -143,6 +322,7 @@ export async function updateAssetStatus(
   }
   await tx.objectStore('assets').put({ ...current, status, hash });
   await tx.done;
+  storageChanged();
   return true;
 }
 export async function mergeCloudRevision(
@@ -156,15 +336,76 @@ export async function mergeCloudRevision(
     await tx.done;
     return { ...snapshot, cloud };
   }
-  const base = current.updatedAt >= snapshot.updatedAt ? current : snapshot;
+  if (snapshot.cloud && !current.cloud) {
+    await tx.done;
+    return current;
+  }
+  const base = current;
+  if (current.cloud && current.cloud.revision > cloud.revision) {
+    await tx.done;
+    return current;
+  }
   const next = applyAssetTombstones({
     ...base,
-    cloud,
+    cloud: { ...cloud, syncedLocalRevision: snapshot.localRevision },
     deletedAssetIds: [
       ...new Set([...(current.deletedAssetIds || []), ...(snapshot.deletedAssetIds || [])]),
     ],
   });
   await tx.store.put(next);
   await tx.done;
+  storageChanged();
   return next;
+}
+
+export async function detachCloud(id: string) {
+  const tx = (await db).transaction(['projects', 'outbox'], 'readwrite');
+  const project = await tx.objectStore('projects').get(id);
+  if (project)
+    await tx.objectStore('projects').put({ ...project, cloud: undefined, cloudDisabled: true });
+  await tx.objectStore('outbox').delete(id);
+  await tx.done;
+  storageChanged();
+}
+
+export async function queueProject(id: string) {
+  const tx = (await db).transaction(['projects', 'outbox'], 'readwrite');
+  const p = await tx.objectStore('projects').get(id);
+  if (p?.cloud) {
+    const old = await tx.objectStore('outbox').get(id);
+    await tx.objectStore('outbox').put({
+      projectId: id,
+      mutationId: newId(),
+      hash: p.localHash || '',
+      localRevision: p.localRevision || 0,
+      status: 'pending',
+      attempts: 0,
+      nextAt: 0,
+      leaseOwner: old?.leaseOwner,
+      leaseUntil: old?.leaseUntil,
+      deleteAssetIds: old?.deleteAssetIds,
+    });
+  }
+  await tx.done;
+  storageChanged();
+}
+export async function renewSync(job: SyncJob) {
+  const tx = (await db).transaction('outbox', 'readwrite');
+  const current = await tx.store.get(job.projectId);
+  if (current?.leaseOwner === job.leaseOwner && current)
+    await tx.store.put({ ...current, leaseUntil: Date.now() + 45000 });
+  await tx.done;
+}
+
+export async function releaseSyncOwner(owner: string) {
+  const tx = (await db).transaction('outbox', 'readwrite');
+  for (const job of await tx.store.getAll())
+    if (job.leaseOwner === owner)
+      await tx.store.put({
+        ...job,
+        leaseOwner: undefined,
+        leaseUntil: 0,
+        status: job.status === 'syncing' ? 'pending' : job.status,
+      });
+  await tx.done;
 }
