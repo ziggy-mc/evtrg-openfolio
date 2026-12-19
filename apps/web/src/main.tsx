@@ -689,11 +689,11 @@ function App() {
                       <Download size={16} />
                     </button>
                     <button
-                      aria-label={`Download backup ${p.title}`}
-                      title="Download editable backup"
+                      aria-label={`Download Project Backup ${p.title}`}
+                      title="Download Project Backup"
                       onClick={() => void run(() => safeExport(p, true))}
                     >
-                      Backup
+                      Project Backup
                     </button>
                     <button
                       title="Duplicate project"
@@ -1113,7 +1113,7 @@ function DocumentPage({
         ],
         [
           'Export everything',
-          'Download ordinary HTML, CSS, JavaScript, available assets, a reimportable project, and optional dependency-free Node server scripts. Remove or replace the footer for free.',
+          'Export deployable HTML, CSS, JavaScript and runtime assets, with an optional deployment target. Download a separate Project Backup for editing again. Remove or replace the footer for free.',
         ],
       ],
     },
@@ -1124,7 +1124,7 @@ function DocumentPage({
       sections: [
         [
           '1. Download your website',
-          'In the studio, choose Export ZIP. The archive includes index.html, css/style.css, js/script.js, assets, project.json, and optional server scripts. Missing assets are listed before export. Keep regular backups.',
+          'Choose Export Website in the studio or dashboard. Edit the ZIP filename and choose None, Vercel, Render, Self-hosted, or Docker. The included-file summary follows your selection. Website exports contain runtime files and the selected deployment configuration; editable project data belongs in a separate Project Backup.',
         ],
         [
           '2. Choose static hosting',
@@ -1132,16 +1132,17 @@ function DocumentPage({
         ],
         [
           '3. Preview on your computer',
-          'Extract the ZIP. With Node.js 22 or newer installed, double-click start-windows.bat on Windows, or run sh start-linux.sh / sh start-macos.sh in a terminal. Visit http://127.0.0.1:3000. The server binds to localhost. PORT changes the port; HOST=0.0.0.0 intentionally exposes it on a network.',
+          'Choose Self-hosted to include the dependency-free Node server and startup scripts. With Node.js 22+, run npm start, double-click start-windows.bat, or run sh start-linux.sh / sh start-macos.sh. Open http://127.0.0.1:3000. None exports need an ordinary static server for local preview.',
         ],
         [
           '4. Operate a public server',
-          'Use HTTPS and a reverse proxy for a public site. The included PM2 file runs the optional Node server. Its Dockerfile can be built with docker build -t my-site . and run with docker run -p 127.0.0.1:3000:3000 my-site. Read the repository deployment guide for the builder itself.',
+          'Vercel exports include vercel.json: commit the extracted files at the repository root and import that repository into Vercel. Its exact static build command copies index.html, css/, js/, and assets/ into public/. Render uses a static-site render.yaml Blueprint. Self-hosted includes optional PM2 scripts; Docker includes its container files. Use HTTPS for public access.',
         ],
         [
           'Keep editing',
           <>
-            Import your ZIP to restore every setting and available asset.{' '}
+            Use Download Project Backup, then import that backup to restore settings, custom source
+            and available assets.{' '}
             <Link to="/docs/import-export">
               Read the import and export guide <ArrowUpRight size={14} />
             </Link>
@@ -1152,19 +1153,19 @@ function DocumentPage({
     '/docs/import-export': {
       eyebrow: 'YOUR FILES, FULL CIRCLE',
       title: 'Back up. Bring back. Begin again.',
-      intro: 'ZIP exports are both standalone websites and editable project backups.',
+      intro: 'Export Website and Download Project Backup create separate ZIP formats.',
       sections: [
         [
           'What is included',
-          'The generated website, your custom source code, every locally available asset, and project.json. Local-only assets are included even if cloud storage is full. No temporary blob URL, authenticated asset URL, or builder API is embedded in the generated base website.',
+          'Export Website contains HTML, CSS, JavaScript, runtime assets and only the selected deployment files. None is the default. Download Project Backup contains project.json, editable configuration, custom source and original available assets, with no cloud/session transport state. Both use your latest local edits even when cloud saving is pending.',
         ],
         [
           'Restore a project',
-          'Choose Import backup on the dashboard. Importing creates a new local project and never overwrites an existing one. Cloud upload remains optional. Archives are validated for project schema, paths, file signatures, file count, and decompression limits.',
+          'Choose Import backup on the dashboard and select a Project Backup ZIP. Website-only exports cannot be reimported; older combined archives remain compatible. Importing creates a new local project without overwriting an existing one. Cloud upload remains optional. Archives are validated for schema, paths, signatures, counts and decompression limits.',
         ],
         [
           'Files from another device',
-          'A cloud project may reference media that only exists on its original device. It appears as unavailable here. Re-upload the original file from the Assets panel, download it on the original device, or export with a clear warning. Missing references are preserved.',
+          'A cloud project may reference media that only exists on its original device. It appears as unavailable here. Re-upload the original from Assets, or export with an explicit missing-file acknowledgement. Project Backups preserve missing media references for later restoration.',
         ],
         [
           'Remote media',

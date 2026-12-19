@@ -81,7 +81,7 @@ export function CloudProjects({
                 })
               }
             >
-              Export website
+              Export Website
             </button>
             <button
               className="tiny-button"
@@ -91,7 +91,7 @@ export function CloudProjects({
                 })
               }
             >
-              Download backup
+              Download Project Backup
             </button>
             <button
               className="tiny-button"

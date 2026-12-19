@@ -1,3 +1,9 @@
+import {
+  deploymentTargetIds,
+  deploymentTarget,
+  exportContents,
+  type DeploymentTargetId,
+} from '../../../../packages/shared/src/deployment';
 import { flushProject } from '../flush';
 import { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -5,10 +11,10 @@ import { Download, X, FileArchive } from 'lucide-react';
 import { type LocalProject } from '../../../../packages/shared/src/schema';
 import { exportFilename } from '../../../../packages/shared/src/filenames';
 import { getAssets, getProject, getSyncJob } from '../storage';
-import { exportProject } from '../archive';
+import { exportProject, exportManifest } from '../archive';
 export async function showExportDialog(project: LocalProject, backup = false) {
   const assets = await getAssets(project.id);
-  const missing = project.assets.filter(
+  const missing = exportManifest(project, backup).filter(
     (meta) => !assets.some((a) => a.meta.id === meta.id && a.blob),
   );
   return new Promise<void>((resolve) => {
@@ -44,11 +50,14 @@ function Dialog({
   onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [filename, setFilename] = useState(exportFilename(project.title)),
+  const [filename, setFilename] = useState(
+      exportFilename(backup ? `${project.title}-project-backup` : project.title),
+    ),
     [accepted, setAccepted] = useState(false),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
-    [pending, setPending] = useState(false);
+    [pending, setPending] = useState(false),
+    [target, setTarget] = useState<DeploymentTargetId>('none');
   useEffect(() => {
     dialog.current?.showModal();
     void getSyncJob(project.id).then((job) => setPending(!!job));
@@ -69,11 +78,11 @@ function Dialog({
           <X size={18} />
         </button>
       </div>
-      <h2 id="export-title">{backup ? 'Editable project backup' : 'Your website. All yours.'}</h2>
+      <h2 id="export-title">{backup ? 'Download Project Backup' : 'Export Website'}</h2>
       <p>
         {backup
           ? 'Project settings, custom code, and available original files. Import this ZIP to edit again.'
-          : 'HTML, CSS, JavaScript, available files, and an editable backup. Ready for any static host.'}
+          : 'Deployable website files with your latest local edits. Download a separate Project Backup to edit the site again.'}
       </p>
       <label className="field">
         ZIP filename
@@ -85,6 +94,36 @@ function Dialog({
         />
         <small>Downloads as {exportFilename(filename)}</small>
       </label>
+      {!backup && (
+        <label className="field">
+          Deployment platform
+          <select
+            aria-label="Deployment platform"
+            value={target}
+            onChange={(e) => setTarget(e.target.value as DeploymentTargetId)}
+          >
+            {deploymentTargetIds.map((id) => (
+              <option value={id} key={id}>
+                {deploymentTarget(id).label}
+              </option>
+            ))}
+          </select>
+          <small>{deploymentTarget(target).description}</small>
+        </label>
+      )}
+      <div className="export-contents">
+        <strong>Included in this ZIP</strong>
+        <ul>
+          {(backup
+            ? ['project.json', 'assets/', 'backup.json', 'README.md']
+            : exportContents(target)
+          ).map((name) => (
+            <li key={name}>
+              <code>{name}</code>
+            </li>
+          ))}
+        </ul>
+      </div>
       {pending && (
         <p className="inline-notice">
           This export includes your latest local changes, including changes waiting for cloud
@@ -105,7 +144,9 @@ function Dialog({
               checked={accepted}
               onChange={(e) => setAccepted(e.target.checked)}
             />{' '}
-            Export without these files, keeping their references
+            {backup
+              ? 'Download backup without these files, keeping their references'
+              : 'Export without these unavailable files'}
           </label>
         </div>
       )}
@@ -127,7 +168,14 @@ function Dialog({
             setError('');
             void flushProject()
               .then(() => getProject(project.id))
-              .then((latest) => exportProject(latest || project, accepted, filename, backup))
+              .then((latest) =>
+                exportProject(
+                  latest || project,
+                  accepted,
+                  filename,
+                  backup ? { kind: 'backup' } : { kind: 'website', target },
+                ),
+              )
               .then(onClose)
               .catch((e) => {
                 setError(e.message);
@@ -136,7 +184,7 @@ function Dialog({
           }}
         >
           <Download size={16} />
-          {busy ? 'Preparing files…' : 'Download ZIP'}
+          {busy ? 'Preparing files…' : backup ? 'Download Project Backup' : 'Export Website'}
         </button>
       </div>
     </dialog>

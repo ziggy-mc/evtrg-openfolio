@@ -12,7 +12,7 @@ const png = Buffer.from(
 );
 const workspace = (page: Page, name: string) =>
   page
-    .getByRole('navigation', { name: 'Editor workspace' })
+    .getByRole('navigation', { name: 'Editor categories' })
     .getByRole('button', { name, exact: true });
 const category = (page: Page, name: string) =>
   page
@@ -28,11 +28,15 @@ async function guest(page: Page, url = '/') {
   if ((page.viewportSize()?.width || 1000) < 761) await category(page, 'Profile').click();
   await expect(page.getByLabel('Display name', { exact: true })).toBeVisible();
 }
-async function exportFiles(page: Page, filename: string) {
-  await page.getByRole('button', { name: 'Export ZIP', exact: true }).click();
+async function exportFiles(page: Page, filename: string, target = 'none') {
+  await page.getByRole('button', { name: 'Export Website', exact: true }).click();
   await page.getByLabel('ZIP filename').fill(filename);
+  await page.getByLabel('Deployment platform').selectOption(target);
   const waiting = page.waitForEvent('download');
-  await page.getByRole('button', { name: 'Download ZIP', exact: true }).click();
+  await page
+    .getByRole('dialog')
+    .getByRole('button', { name: 'Export Website', exact: true })
+    .click();
   const download = await waiting;
   return unzipSync(await readFile((await download.path())!));
 }
@@ -52,7 +56,7 @@ test('latest metadata, custom source and favicon survive standalone export and b
   await page.locator('.cm-content').fill('<p id="portable-marker">Independent export</p>');
   await page.getByRole('button', { name: 'JS', exact: true }).click();
   await page.locator('.cm-content').fill('document.documentElement.dataset.portable="yes";');
-  await workspace(page, 'Website settings').click();
+  await workspace(page, 'Metadata & embeds').click();
   await page
     .getByLabel('Public deployment URL', { exact: true })
     .fill('https://example.org/river/');
@@ -60,14 +64,18 @@ test('latest metadata, custom source and favicon survive standalone export and b
   await page
     .getByLabel('Website description', { exact: true })
     .fill('A portable profile with static social metadata.');
-  const files = await exportFiles(page, 'phase3-latest');
-  const document = JSON.parse(strFromU8(files['project.json']));
-  expect(document.config.metadata.title).toBe('The latest title');
+  const files = await exportFiles(page, 'phase3-latest', 'selfHosted');
+  expect(files['project.json']).toBeUndefined();
+  expect(strFromU8(files['index.html'])).toContain('<title>The latest title</title>');
   expect(strFromU8(files['index.html'])).toContain('https://example.org/river/assets/');
   expect(files['assets/favicon.png'].slice(1, 4)).toEqual(new Uint8Array([80, 78, 71]));
   expect(strFromU8(files['js/script.js'])).toContain('dataset.portable');
   await mkdir('work/phase3-export', { recursive: true });
   for (const [name, data] of Object.entries(files)) {
+    if (name.endsWith('/')) {
+      await mkdir(path.resolve('work/phase3-export', name), { recursive: true });
+      continue;
+    }
     const target = path.resolve('work/phase3-export', name);
     await mkdir(path.dirname(target), { recursive: true });
     await writeFile(target, data);
@@ -101,9 +109,12 @@ test('latest metadata, custom source and favicon survive standalone export and b
     server?.kill();
   }
   await page.getByRole('button', { name: 'Back to projects' }).click();
-  await page.getByRole('button', { name: /Download backup My new space/ }).click();
+  await page.getByRole('button', { name: /Download Project Backup My new space/ }).click();
   const backupDownload = page.waitForEvent('download');
-  await page.getByRole('button', { name: 'Download ZIP', exact: true }).click();
+  await page
+    .getByRole('dialog')
+    .getByRole('button', { name: 'Download Project Backup', exact: true })
+    .click();
   const backup = await backupDownload;
   const backupPath = (await backup.path())!;
   const content = unzipSync(await readFile(backupPath));
@@ -111,7 +122,7 @@ test('latest metadata, custom source and favicon survive standalone export and b
   expect(content['index.html']).toBeUndefined();
   await page.getByLabel('Import backup', { exact: true }).setInputFiles(backupPath);
   await expect(page.getByLabel('Display name', { exact: true })).toHaveValue('Phase Three Guest');
-  await workspace(page, 'Website settings').click();
+  await workspace(page, 'Metadata & embeds').click();
   await expect(page.getByLabel('Website title', { exact: true })).toHaveValue('The latest title');
 });
 
@@ -273,7 +284,7 @@ test('mobile navigation, search, metadata, dialogs and numeric dimensions remain
   await expect(page.getByLabel('Search assets', { exact: true })).toBeVisible();
   await workspace(page, 'Source code').click();
   await expect(page.locator('.cm-content')).toBeVisible();
-  await workspace(page, 'Website settings').click();
+  await workspace(page, 'Metadata & embeds').click();
   await page.getByLabel('Website title', { exact: true }).fill('Mobile metadata');
   await page.getByRole('button', { name: 'Preview', exact: true }).last().click();
   await page.getByLabel('Custom preview width').fill('390');
@@ -285,7 +296,7 @@ test('mobile navigation, search, metadata, dialogs and numeric dimensions remain
   await page.setViewportSize({ width: 844, height: 390 });
   await expect(page.locator('.mobile-studio-tabs')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await page.getByRole('button', { name: 'Export ZIP', exact: true }).click();
+  await page.getByRole('button', { name: 'Export Website', exact: true }).click();
   await expect(page.getByRole('dialog')).toBeVisible();
   expect(
     await page.getByRole('dialog').evaluate((n) => n.getBoundingClientRect().right <= innerWidth),
@@ -517,7 +528,9 @@ test('asset quota fallback, missing files, shared copies and versioned replaceme
     );
     const files = await exportFiles(page, 'quota-local-export');
     expect(
-      Object.keys(files).filter((k) => k.startsWith('assets/') && !k.endsWith('favicon.png')),
+      Object.keys(files).filter(
+        (k) => k.startsWith('assets/') && !k.endsWith('/') && !k.includes('favicon.'),
+      ),
     ).toHaveLength(2);
     // Delete the last cloud reference offline; its durable removal resumes after refresh.
     await remote.getByRole('button', { name: 'Back to projects' }).click();

@@ -224,12 +224,8 @@ export default function Editor({
   const latest = useRef(p);
   latest.current = p;
   const [selected, setSelected] = useState('profile'),
-    [leftTab, setLeftTab] = useState(
-      () => sessionStorage.getItem('openfolio-workspace') || 'sections',
-    ),
-    [rightTab, setRightTab] = useState('content'),
     [mobileTab, setMobileTab] = useState(
-      sessionStorage.getItem('openfolio-workspace') ? 'sections' : 'preview',
+      sessionStorage.getItem('openfolio-workspace') ? 'controls' : 'preview',
     ),
     [fullscreen, setFullscreen] = useState(false),
     [saveStatus, setSaveStatus] = useState('Saved locally'),
@@ -241,9 +237,17 @@ export default function Editor({
     [showAdd, setShowAdd] = useState(false);
   const iframe = useRef<HTMLIFrameElement>(null),
     dragId = useRef('');
-  const [category, setCategory] = useState('profile'),
+  const [category, setCategory] = useState(() =>
+      sessionStorage.getItem('openfolio-workspace') === 'assets' ? 'assets' : 'profile',
+    ),
     [settingsSearch, setSettingsSearch] = useState(''),
     [assetSearch, setAssetSearch] = useState('');
+  const leftTab = category === 'assets' ? 'assets' : category === 'code' ? 'source' : 'sections';
+  const rightTab = ['background', 'layout', 'typography', 'footer'].includes(category)
+    ? 'design'
+    : ['animations', 'effects'].includes(category)
+      ? 'motion'
+      : 'content';
   const panelScroll = useRef<Record<string, number>>({});
   const panelDetails = useRef<Record<string, Record<string, boolean>>>({});
   const leftScroll = useRef<Record<string, number>>({});
@@ -370,7 +374,6 @@ export default function Editor({
     );
   const categories = [
     ['overview', 'Overview', 'sections components'],
-    ['metadata', 'Metadata', 'website settings embed favicon title description deployment'],
     [
       'profile',
       'Profile',
@@ -403,9 +406,16 @@ export default function Editor({
       'fade slide blur pulse typing rotate shimmer stagger duration delay intensity speed direction easing replay',
     ],
     ['effects', 'Effects', 'particles stars cursor tilt parallax glow'],
-    ['assets', 'Assets', 'files uploads library'],
     ['footer', 'Footer', 'branding copyright'],
-    ['code', 'Advanced code', 'HTML CSS JavaScript'],
+    ['sections', 'Sections', 'components blocks reorder'],
+    ['assets', 'Assets', 'files uploads library'],
+    ['settings', 'Website settings', 'entrance screen save information backup'],
+    [
+      'metadata',
+      'Metadata & embeds',
+      'website settings embed favicon title description deployment',
+    ],
+    ['code', 'Source code', 'HTML CSS JavaScript'],
   ];
   const chooseCategory = (next: string) => {
     const panel = document.querySelector('.studio-right');
@@ -422,13 +432,6 @@ export default function Editor({
     if (left) leftScroll.current[category] = left.scrollTop;
     setCategory(next);
 
-    setRightTab(
-      ['background', 'layout', 'typography', 'footer'].includes(next)
-        ? 'design'
-        : ['animations', 'effects'].includes(next)
-          ? 'motion'
-          : 'content',
-    );
     if (next === 'profile') setSelected('profile');
     if (next === 'social' || next === 'buttons') {
       const type = next === 'social' ? 'links' : 'button';
@@ -438,7 +441,7 @@ export default function Editor({
           'empty',
       );
     }
-    setMobileTab(next === 'assets' || next === 'code' ? 'sections' : 'properties');
+    setMobileTab('controls');
   };
   useEffect(() => {
     const panel = document.querySelector<HTMLElement>('.studio-right');
@@ -588,8 +591,8 @@ export default function Editor({
     );
     setSelected(id);
     setShowAdd(false);
-    setRightTab('content');
-    setMobileTab('properties');
+    setCategory(type === 'button' ? 'buttons' : type === 'links' ? 'social' : 'overview');
+    setMobileTab('controls');
   };
   const sync = async () => {
     const a = await ensureConsent();
@@ -689,6 +692,7 @@ export default function Editor({
       <main
         data-category={category}
         data-workspace={leftTab}
+        data-control-panel={['sections', 'assets', 'code'].includes(category) ? 'left' : 'right'}
         className={`studio ${fullscreen ? 'fullscreen' : ''} mobile-${mobileTab}`}
       >
         <header className="studio-header">
@@ -758,6 +762,19 @@ export default function Editor({
               </span>
             )}
             <button
+              className="button outline small backup-button"
+              aria-label="Download Project Backup"
+              disabled={working}
+              onClick={() =>
+                void run(async () => {
+                  const snapshot = await storage.saveProject(latest.current);
+                  await safeExport(snapshot, true);
+                })
+              }
+            >
+              Project Backup
+            </button>
+            <button
               className="button dark small"
               disabled={working}
               onClick={() =>
@@ -769,31 +786,10 @@ export default function Editor({
               }
             >
               <Download size={16} />
-              <span>Export ZIP</span>
+              <span>Export Website</span>
             </button>
           </div>
         </header>
-        <nav className="workspace-navigation" aria-label="Editor workspace">
-          {[
-            ['sections', 'Sections'],
-            ['assets', 'Assets'],
-            ['source', 'Source code'],
-            ['settings', 'Website settings'],
-          ].map(([id, label]) => (
-            <button
-              key={id}
-              className={leftTab === id ? 'active' : ''}
-              aria-pressed={leftTab === id}
-              onClick={() => {
-                setLeftTab(id);
-                setMobileTab(id === 'settings' ? 'properties' : 'sections');
-                if (id === 'settings') chooseCategory('metadata');
-              }}
-            >
-              {label}
-            </button>
-          ))}
-        </nav>
         <nav className="category-navigation" aria-label="Editor categories">
           <input
             aria-label="Search settings"
@@ -879,19 +875,28 @@ export default function Editor({
               {!searchSettings(settingsSearch).length && <p>No matching settings.</p>}
             </div>
           )}
-          <div>
-            {categories
-              .filter(([id]) => !['assets', 'code', 'metadata'].includes(id))
-              .map(([id, label]) => (
-                <button
-                  key={id}
-                  aria-pressed={category === id}
-                  className={category === id ? 'active' : ''}
-                  onClick={() => chooseCategory(id)}
-                >
-                  {label}
-                </button>
-              ))}
+          <div className="category-options">
+            {['Customize', 'Manage'].map((group) => (
+              <div className="navigation-group" role="group" aria-label={group} key={group}>
+                <span>{group}</span>
+                {categories
+                  .filter(
+                    ([id]) =>
+                      ['sections', 'assets', 'settings', 'metadata', 'code'].includes(id) ===
+                      (group === 'Manage'),
+                  )
+                  .map(([id, label]) => (
+                    <button
+                      key={id}
+                      aria-pressed={category === id}
+                      className={category === id ? 'active' : ''}
+                      onClick={() => chooseCategory(id)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+              </div>
+            ))}
           </div>
         </nav>
         <aside className="studio-left">
@@ -924,8 +929,7 @@ export default function Editor({
                 onClick={() => {
                   setSelected('profile');
                   setCategory('profile');
-                  setRightTab('content');
-                  setMobileTab('properties');
+                  setMobileTab('controls');
                 }}
               >
                 <span className="block-icon">
@@ -965,8 +969,7 @@ export default function Editor({
                               ? 'social'
                               : 'overview',
                         );
-                        setRightTab('content');
-                        setMobileTab('properties');
+                        setMobileTab('controls');
                       }}
                     >
                       <span className="block-icon">
@@ -1235,18 +1238,6 @@ export default function Editor({
                   );
                 })}
             </>
-          ) : leftTab === 'settings' ? (
-            <div className="panel-help">
-              <h3>Website settings</h3>
-              <p>
-                Set the title, description, social card, deployment URL and favicon in the
-                properties panel.
-              </p>
-              <SaveStatus id={p.id} account={account} />
-              <button className="button outline" onClick={() => chooseCategory('metadata')}>
-                Open metadata settings
-              </button>
-            </div>
           ) : (
             <Suspense fallback={<p className="panel-help">Loading source editor…</p>}>
               <SourceEditor
@@ -1280,13 +1271,49 @@ export default function Editor({
         )}
         <aside className="studio-right">
           <div className="context-heading">
-            <button className="tiny-button" onClick={() => chooseCategory('overview')}>
-              ← Overview
+            <button className="tiny-button" onClick={() => chooseCategory('sections')}>
+              ← Sections
             </button>
             <h2>{categories.find(([id]) => id === category)?.[1] || 'Properties'}</h2>
           </div>
           <div className="properties" data-category={category}>
-            {category === 'metadata' ? (
+            {category === 'settings' ? (
+              <>
+                <h3>Website settings</h3>
+                <p className="panel-help">
+                  Choose how visitors enter your website. Save and storage information is available
+                  below.
+                </p>{' '}
+                <Toggle
+                  label="Enable entrance screen"
+                  checked={p.config.entrance.enabled}
+                  onChange={(v) =>
+                    change('entrance', (x) => {
+                      x.enabled = v;
+                    })
+                  }
+                />
+                <TextField
+                  label="Entrance text"
+                  max={160}
+                  value={p.config.entrance.text}
+                  onChange={(v) =>
+                    change('entrance', (x) => {
+                      x.text = v;
+                    })
+                  }
+                />
+                <SaveStatus id={p.id} account={account} />
+              </>
+            ) : category === 'sections' ? (
+              <div className="panel-help">
+                <h3>Website components</h3>
+                <p>
+                  Select a component to edit it, or add, reorder, duplicate and hide components in
+                  the list.
+                </p>
+              </div>
+            ) : category === 'metadata' ? (
               <MetadataControls
                 project={p}
                 urls={urls}
@@ -2239,31 +2266,6 @@ export default function Editor({
                     }
                   />
                 </details>
-                <details data-group="layout">
-                  <summary>Click to enter</summary>
-                  <Toggle
-                    label="Enable entrance screen"
-                    checked={p.config.entrance.enabled}
-                    onChange={(v) =>
-                      change('entrance', (x) => {
-                        x.enabled = v;
-                      })
-                    }
-                  />
-                  <TextField
-                    label="Entrance text"
-                    max={160}
-                    value={p.config.entrance.text}
-                    onChange={(v) =>
-                      change('entrance', (x) => {
-                        x.text = v;
-                      })
-                    }
-                  />
-                  <p className="fine-print">
-                    Audio players require a user gesture. They never start automatically.
-                  </p>
-                </details>
               </>
             ) : (
               <>
@@ -2416,26 +2418,22 @@ export default function Editor({
             )}
           </div>
         </aside>
-        <nav className="mobile-studio-tabs">
-          <button
-            className={mobileTab === 'sections' ? 'active' : ''}
-            onClick={() => setMobileTab('sections')}
-          >
-            <Layers size={17} /> Sections & files
-          </button>
+        <div className="mobile-studio-tabs" role="group" aria-label="Editor view">
           <button
             className={mobileTab === 'preview' ? 'active' : ''}
             onClick={() => setMobileTab('preview')}
           >
-            <Eye size={17} /> Preview
+            <Eye size={17} />
+            Preview
           </button>
           <button
-            className={mobileTab === 'properties' ? 'active' : ''}
-            onClick={() => setMobileTab('properties')}
+            className={mobileTab === 'controls' ? 'active' : ''}
+            onClick={() => setMobileTab('controls')}
           >
-            <Palette size={17} /> Properties
+            <Palette size={17} />
+            Edit {categories.find(([id]) => id === category)?.[1] || 'website'}
           </button>
-        </nav>
+        </div>
       </main>
     </PaletteContext.Provider>
   );

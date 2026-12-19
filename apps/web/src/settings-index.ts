@@ -109,6 +109,7 @@ export const settingIndex: { label: string; category: string; keywords: string }
       'Footer color',
       'Footer text size',
     ],
+    settings: ['Enable entrance screen', 'Entrance text'],
     metadata: [
       'Website title',
       'Website description',

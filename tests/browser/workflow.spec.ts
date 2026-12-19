@@ -6,24 +6,23 @@ const png = Buffer.from(
   'base64',
 );
 const category = (page: import('@playwright/test').Page, name: string) =>
-  ['Assets', 'Advanced code'].includes(name)
-    ? page
-        .getByRole('navigation', { name: 'Editor workspace' })
-        .getByRole('button', { name: name === 'Assets' ? 'Assets' : 'Source code', exact: true })
-    : page
-        .getByRole('navigation', { name: 'Editor categories' })
-        .getByRole('button', { name, exact: true });
+  page
+    .getByRole('navigation', { name: 'Editor categories' })
+    .getByRole('button', { name: name === 'Advanced code' ? 'Source code' : name, exact: true });
 async function create(page: import('@playwright/test').Page) {
   await page.goto('/');
   await page.getByRole('button', { name: 'Continue as Guest' }).click();
   await expect(page.getByLabel('Display name')).toBeVisible();
 }
 async function exportSite(page: import('@playwright/test').Page, name?: string) {
-  await page.getByRole('button', { name: 'Export ZIP', exact: true }).click();
+  await page.getByRole('button', { name: 'Export Website', exact: true }).click();
   await expect(page.getByRole('dialog')).toBeVisible();
   if (name) await page.getByLabel('ZIP filename').fill(name);
   const waiting = page.waitForEvent('download');
-  await page.getByRole('button', { name: 'Download ZIP', exact: true }).click();
+  await page
+    .getByRole('dialog')
+    .getByRole('button', { name: 'Export Website', exact: true })
+    .click();
   return waiting;
 }
 async function clickPreview(page: import('@playwright/test').Page, selector: string) {
@@ -75,9 +74,20 @@ test('guest edits, exports local media with a custom filename, reimports, and wo
   expect(html).not.toContain('blob:');
   expect(html).not.toContain('preview-select');
   expect(Object.keys(files).some((n) => n.startsWith('assets/'))).toBe(true);
-  expect(files['server.js']).toBeDefined();
+  expect(files['server.js']).toBeUndefined();
+  expect(files['project.json']).toBeUndefined();
   await page.getByRole('button', { name: 'Back to projects' }).click();
-  await page.locator('input[accept=".zip"]').setInputFiles('work/browser-backup.zip');
+  await page
+    .getByRole('button', { name: 'Download Project Backup My new space', exact: true })
+    .click();
+  const backupWait = page.waitForEvent('download');
+  await page
+    .getByRole('dialog')
+    .getByRole('button', { name: 'Download Project Backup', exact: true })
+    .click();
+  const backup = await backupWait;
+  await backup.saveAs('work/browser-project-backup.zip');
+  await page.locator('input[accept=".zip"]').setInputFiles('work/browser-project-backup.zip');
   await expect(page.getByLabel('Project name')).toHaveValue('My new space (imported)');
   await expect(page.getByLabel('Display name', { exact: true })).toHaveValue('River Test');
   await page.evaluate(async () => {
@@ -176,7 +186,13 @@ test('inline uploads auto-apply, replacements and permanent deletion survive ref
   await expect(page.getByLabel('Existing Profile picture')).toHaveValue('');
   await category(page, 'Background').click();
   await expect(page.getByLabel('Background type', { exact: true })).toHaveValue('solid');
-  const download = await exportSite(page);
+  await page.getByRole('button', { name: 'Download Project Backup', exact: true }).click();
+  const backupWait = page.waitForEvent('download');
+  await page
+    .getByRole('dialog')
+    .getByRole('button', { name: 'Download Project Backup', exact: true })
+    .click();
+  const download = await backupWait;
   await download.saveAs('work/deleted-assets.zip');
   const files = unzipSync(await readFile('work/deleted-assets.zip'));
   const p = JSON.parse(strFromU8(files['project.json']));
@@ -267,7 +283,7 @@ test('mobile panels and source remain isolated; backend outages do not block gue
     animations: 'disabled',
   });
   await page.getByRole('button', { name: 'Continue as Guest' }).click();
-  await page.getByRole('button', { name: 'Properties', exact: true }).click();
+  await category(page, 'Profile').click();
   await page.getByLabel('Display name', { exact: true }).fill('Mobile Maker');
   await category(page, 'Advanced code').click();
   await page.getByRole('button', { name: 'JS', exact: true }).click();
@@ -343,6 +359,6 @@ test('larger local images export through compression workers without a server de
   const download = await exportSite(page);
   await download.saveAs('work/large-export.zip');
   const files = unzipSync(await readFile('work/large-export.zip'));
-  const image = Object.entries(files).find(([name]) => name.startsWith('assets/'))!;
+  const image = Object.entries(files).find(([name]) => /^assets\/asset-\d+\.png$/.test(name))!;
   expect(Buffer.from(image[1]).equals(bytes)).toBe(true);
 });

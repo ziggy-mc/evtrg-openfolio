@@ -93,6 +93,7 @@ export function MetadataControls({
       <label className="field">
         Social card type
         <select
+          aria-label="Social card type"
           value={m.card || 'summary'}
           onChange={(e) =>
             onChange((x) => {
@@ -116,6 +117,7 @@ export function MetadataControls({
       <label className="field">
         Favicon source
         <select
+          aria-label="Favicon source"
           value={m.faviconMode || 'avatar'}
           onChange={(e) =>
             onChange((x) => {

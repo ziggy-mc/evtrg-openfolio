@@ -2,7 +2,7 @@
 
 **Build it. Download it. Own it.** A free, local-first website builder for personal profiles, link pages, portfolios, and landing pages. Accounts, cloud storage, and the default footer are optional. Exported sites are plain HTML, CSS, and JavaScript and work independently of this application.
 
-See [the Phase 3 release report](docs/PHASE3.md) for automatic cloud saving, exports, metadata, mobile fixes, tested journeys, and verification limits. [Phase 2 notes](docs/PHASE2.md) cover startup and environment configuration.
+See [the Phase 4 release report](docs/PHASE4.md) for clean website exports, deployment targets, Project Backups, unified navigation, and production verification. [Phase 3 notes](docs/PHASE3.md) cover automatic cloud saving and retention-safe revisions. [Phase 2 notes](docs/PHASE2.md) cover startup and environment configuration.
 
 ## Quick start
 
@@ -32,7 +32,7 @@ The built application and API are served together on port **3001**. In developme
 
 - Original responsive public website, templates, documentation, guest/sign-in page, dashboard, account and storage settings.
 - Unlimited local projects, duplication, renaming, deletion, debounced IndexedDB autosave, persistent-storage requests, and offline production application caching.
-- Dark studio with persistent searchable categories, inline media selection/cropping, direct preview selection, incremental preview updates, mobile panel navigation, undo/redo, draggable and keyboard-reorderable sections, profile/banners, media backgrounds, card/typography controls, animations, customizable or removable footer, and click-to-enter screen.
+- Dark studio with one searchable Customize / Manage navigation, inline media selection/cropping, direct preview selection, incremental preview updates, mobile panel navigation, undo/redo, draggable and keyboard-reorderable sections, profile/banners, media backgrounds, card/typography controls, animations, customizable or removable footer, and click-to-enter screen.
 - Text, links/social presets, images, buttons, dividers, galleries, portfolios, skills, contact information, YouTube/Spotify embeds, custom cards, and user-controlled audio players.
 - Lazy-loaded syntax-highlighted HTML/CSS/JavaScript editor, parser diagnostics, runtime errors in the preview, and undo/reset controls.
 - One renderer for sandboxed previews and standalone exports; desktop/laptop/tablet/mobile/custom preview dimensions and fullscreen mode.
@@ -86,21 +86,31 @@ The server clock is authoritative. All stored timestamps are UTC; the UI display
 
 The built-in worker runs every 15 minutes by default. `npm run worker` can run it separately; set `CLEANUP_IN_API=false` in that configuration. Interrupted deletions leave inaccessible old-generation files for an idempotent orphan scan. Unreferenced temporary/pending files are collected after a one-hour grace period. Run `npm run admin -- cleanup` manually if needed.
 
-## Export and self-hosting
+## Export Website and Download Project Backup
 
-The **Export website** ZIP includes `index.html`, `css/style.css`, `js/script.js`, every available asset under `assets/`, `project.json`, a dependency-free `server.js`, `package.json`, `ecosystem.config.cjs`, Linux/macOS/Windows startup scripts, a Dockerfile, and instructions.
+**Export Website** creates deployable HTML/CSS/JavaScript and runtime assets. It contains no project.json, account/cloud/revision/retention state, editor document, or builder asset-storage metadata. Public asset paths use ordinary export filenames. Titles, favicon, Open Graph/Twitter tags, custom source, animations, images, video, and fonts remain part of the website. A visual-only export omits unused uploads; advanced-source projects retain available files that custom code might reference.
 
-**Download backup** creates a separate editable archive containing project settings, custom source, and original available assets. It is reimportable but intentionally has no ready-to-host HTML. Both export modes flush current local edits and work without cloud success. Missing files require an explicit acknowledgement.
+Every website export uses the same dialog, with a clean editable ZIP filename, deployment platform (default **None**), explanation, and live included-file summary. Choosing a platform does not change the project or its revisions.
 
-Website settings provide profile-based title/description/social-image defaults, overrides, a social-card preview, theme color, public deployment URL, card type, and automatic/custom/disabled favicons. Exports write static Open Graph/Twitter tags into the head and derive a static PNG favicon from uploaded image sources while preserving original media. Set the final public deployment URL for absolute social-image URLs; relative images cannot reliably be discovered by external crawlers.
+| Platform                    | Files added to the static website                                                             |
+| --------------------------- | --------------------------------------------------------------------------------------------- |
+| None                        | None: index.html, css/, js/, assets/ only                                                     |
+| Vercel                      | vercel.json with the exact vanilla static build command                                       |
+| Render                      | render.yaml for a static-site Blueprint                                                       |
+| Self-hosted (Node.js + PM2) | server.js, package.json, ecosystem.config.cjs, Windows/Linux/macOS startup scripts, README.md |
+| Docker                      | server.js, package.json, Dockerfile, .dockerignore, README.md                                 |
 
-Backgrounds support **Cover**, **Contain**, and **Stretch**, plus **Fixed** or **Scroll** behavior. Cover is the default. Contain intentionally exposes the selected base color around media. Preview and export share the same sizing and event-driven viewport measurements.
+The root has no enclosing project directory. Runtime directories are explicit ZIP entries. Asset-free Vercel, Render and Docker exports include an empty assets/.gitkeep so Git preserves the folder required by their build instructions. None exports contain no deployment helpers. See [deployment instructions](docs/DEPLOYMENT.md#deploy-an-exported-website) for each option.
 
-Upload the static files to GitHub Pages, Nginx, Apache, or any ordinary static host. No Node.js, PM2, framework, account, or builder server is required. The optional Node server defaults to **127.0.0.1:3000**. Set `PORT` to change its port; set `HOST=0.0.0.0` deliberately to expose it. Use HTTPS and a reverse proxy publicly. Linux/macOS: `sh start-linux.sh` / `sh start-macos.sh`; Windows: double-click `start-windows.bat`. All scripts check for Node.js 22+.
+**Download Project Backup** is separate and available in the editor, local dashboard, and cloud project actions for guests and signed-in users. It contains project.json, original available assets, a backup format manifest, and restore instructions. Device/cloud transport state is omitted. Importing a Project Backup creates a new local project and restores editable configuration and custom source; website-only exports cannot be reimported. Older combined website/project archives remain compatible.
 
-Missing assets are identified before export; users must explicitly accept an incomplete archive. References stay in `project.json`. Importing an archive creates a new local project and restores all available assets. Imports reject unknown schema versions, unsafe or duplicate paths, excessive file counts, signature mismatches, and excessive compressed/decompressed sizes (128 MiB aggregate, 100 MiB per file, 500 entries). Streaming decompression input limits transient allocations. Individual project.json files are limited to 16 MiB. Standalone exports may exceed the import size budget; keep media within 128 MiB total when you need a reimportable backup. A future schema migration belongs in `migrateProject`; version 1 is currently the only supported version.
+Both actions flush the latest local edits and work without cloud success. Missing required files need explicit acknowledgement; backups retain missing media references. Browser storage is not a backup, so keep regular Project Backups privately.
 
-The generated base site has no analytics, mandatory branding, API URLs, blob URLs, or platform callbacks. YouTube/Spotify embeds, social destinations, and remote dependencies deliberately added in custom code still depend on those third parties. Do not add a remote dependency if you need a completely offline site.
+Website settings control the entrance screen and save information. Metadata & embeds provides profile-based title/description/social-image defaults, overrides, theme color, final public URL, card type, and automatic/custom/disabled favicons. Set the final deployment URL for absolute crawler image URLs. Image favicons export as static PNGs without altering original animations; missing sources use a generated SVG fallback.
+
+Backgrounds support Cover (default), Contain, and Stretch, with Fixed or Scroll behavior. Preview and export share the same renderer. Optional links, YouTube/Spotify embeds, and dependencies deliberately added in custom code still need their services.
+
+Imports validate schema versions, paths, duplicate entries, file signatures, and compressed/decompressed limits: 128 MiB aggregate, 100 MiB per file, 500 entries, and 16 MiB for project.json. Keep backups within these limits for reimport. Schema version 1 remains supported.
 
 ## Deployment and operations
 
