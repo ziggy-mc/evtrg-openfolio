@@ -63,6 +63,7 @@ afterAll(async () => {
   if (directory) await rm(directory, { recursive: true, force: true });
 });
 beforeEach(async () => {
+  await store.previews.deleteMany({});
   await store.accounts.deleteMany({});
   await store.sessions.deleteMany({});
   account = await store.account('123', 'Test Person');
@@ -433,4 +434,81 @@ it('retries abandoned matching reservations but never replaces an active upload'
   });
   expect((await upload(id, p.id)).status).toBe(201);
   expect((await request(app).get(`/api/assets/${id}`).set('Cookie', cookie)).body).toEqual(png);
+});
+
+it('authorizes private local previews without uploading project contents and rejects other accounts', async () => {
+  const projectId = newId();
+  const before = (await store.accounts.findOne({ _id: account._id }))!;
+  const grant = await request(app)
+    .post('/api/previews')
+    .set('Cookie', cookie)
+    .set('Origin', origin)
+    .set('x-csrf-token', csrf)
+    .send({ projectId });
+  expect(grant.status).toBe(201);
+  expect(grant.body).toMatchObject({ projectId });
+  const record = await store.previews.findOne({ _id: grant.body.id });
+  expect(Object.keys(record!).sort()).toEqual(['_id', 'expiresAt', 'owner', 'projectId']);
+  const after = (await store.accounts.findOne({ _id: account._id }))!;
+  expect(after).toEqual(before);
+  const page = await request(app).get(`/preview/${grant.body.id}`).set('Cookie', cookie);
+  expect(page.status).toBe(200);
+  expect(page.headers['cache-control']).toBe('no-store');
+  expect(
+    (await request(app).get(`/preview/${grant.body.id}/invalid`).set('Cookie', cookie)).status,
+  ).toBe(404);
+  expect((await request(app).get(`/preview/${grant.body.id}`)).status).toBe(401);
+  const raw = randomBytes(32).toString('hex');
+  await store.account('987', 'Other account');
+  await store.sessions.insertOne({
+    _id: createHash('sha256').update(raw).digest('hex'),
+    userId: '987',
+    csrf: 'other-csrf',
+    expiresAt: new Date(Date.now() + DAY),
+  });
+  const otherCookie = `openfolio_session=${raw}`;
+  expect(
+    (await request(app).get(`/preview/${grant.body.id}`).set('Cookie', otherCookie)).status,
+  ).toBe(403);
+  expect(
+    (await request(app).get(`/api/previews/${grant.body.id}`).set('Cookie', otherCookie)).status,
+  ).toBe(403);
+  expect(
+    (await request(app).post('/api/previews').set('Cookie', cookie).send({ projectId })).status,
+  ).toBe(403);
+  const renewed = await request(app)
+    .post('/api/previews')
+    .set('Cookie', cookie)
+    .set('Origin', origin)
+    .set('x-csrf-token', csrf)
+    .send({ projectId, previewId: grant.body.id });
+  expect(renewed.body.id).toBe(grant.body.id);
+  const revoke = await request(app)
+    .delete(`/api/previews/${grant.body.id}`)
+    .set('Cookie', cookie)
+    .set('Origin', origin)
+    .set('x-csrf-token', csrf);
+  expect(revoke.status).toBe(200);
+  expect((await request(app).get(`/preview/${grant.body.id}`).set('Cookie', cookie)).status).toBe(
+    403,
+  );
+});
+
+it('denies expired private grants and erases preview permissions with account deletion', async () => {
+  const id = newId();
+  await store.previews.insertOne({
+    _id: id,
+    owner: account._id,
+    projectId: newId(),
+    expiresAt: new Date(Date.now() - 1000),
+  });
+  expect((await request(app).get(`/api/previews/${id}`).set('Cookie', cookie)).status).toBe(403);
+  await store.previews.updateOne({ _id: id }, { $set: { expiresAt: new Date(Date.now() + DAY) } });
+  const deletion = await request(app)
+    .delete('/api/account')
+    .set('Cookie', cookie)
+    .set('Origin', origin)
+    .set('x-csrf-token', csrf);
+  expect(deletion.status).toBe(200);
+  expect(await store.previews.findOne({ _id: id })).toBeNull();
 });

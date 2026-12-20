@@ -297,6 +297,59 @@ export function createApp(config: AppConfig, store?: Store) {
     res.clearCookie(cookie, options);
     res.json({ ok: true });
   });
+  const previewAccess = async (id: unknown, owner: string) => {
+    const grant = await store!.previews.findOne({
+      _id: idSchema.parse(id),
+      owner,
+      expiresAt: { $gt: new Date() },
+    });
+    if (!grant)
+      throw new ApiError(
+        403,
+        'PREVIEW_FORBIDDEN',
+        'This private preview is unavailable for this account.',
+      );
+    return grant;
+  };
+  api.post('/previews', csrf, json, async (req, res) => {
+    const { projectId, previewId } = z
+      .object({ projectId: idSchema, previewId: idSchema.optional() })
+      .strict()
+      .parse(req.body);
+    const owner = res.locals.session!.userId;
+    const expiresAt = new Date(Date.now() + config.sessionDays * 86400000);
+    const previous =
+      previewId &&
+      (await store!.previews.findOne({
+        _id: previewId,
+        owner,
+        projectId,
+        expiresAt: { $gt: new Date() },
+      }));
+    if (previous) {
+      await store!.previews.updateOne({ _id: previous._id, owner }, { $set: { expiresAt } });
+      res.json({ id: previous._id, projectId, expiresAt });
+      return;
+    }
+    if ((await store!.previews.countDocuments({ owner, expiresAt: { $gt: new Date() } })) >= 30)
+      throw new ApiError(
+        409,
+        'PREVIEW_LIMIT',
+        'Revoke an older private preview before creating another.',
+      );
+    const id = randomUUID();
+    await store!.previews.insertOne({ _id: id, owner, projectId, expiresAt });
+    res.status(201).json({ id, projectId, expiresAt });
+  });
+  api.get('/previews/:id', async (req, res) => {
+    const grant = await previewAccess(req.params.id, res.locals.session!.userId);
+    res.json({ id: grant._id, projectId: grant.projectId, expiresAt: grant.expiresAt });
+  });
+  api.delete('/previews/:id', csrf, async (req, res) => {
+    const grant = await previewAccess(req.params.id, res.locals.session!.userId);
+    await store!.previews.deleteOne({ _id: grant._id, owner: grant.owner });
+    res.json({ ok: true });
+  });
   api.post('/vacation', csrf, async (_req, res) => {
     const a = await store!.mutate(res.locals.session!.userId, (a) => {
       if (!a.active || expired(a.retention, Date.now()))
@@ -618,6 +671,7 @@ export function createApp(config: AppConfig, store?: Store) {
     const id = res.locals.session!.userId;
     await store!.accounts.deleteOne({ _id: id });
     await store!.sessions.deleteMany({ userId: id });
+    await store!.previews.deleteMany({ owner: id });
     await rm(path.join(config.assetDir, id), { recursive: true, force: true });
     res.clearCookie(cookie, options);
     res.json({ ok: true });
@@ -628,7 +682,7 @@ export function createApp(config: AppConfig, store?: Store) {
   const web = path.resolve(config.root, 'apps/web/dist');
   const shell = async (_req: Request, res: Response) => {
     const html = await readFile(path.join(web, 'index.html'), 'utf8');
-    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Cache-Control', _req.path.startsWith('/preview/') ? 'no-store' : 'no-cache');
     res
       .type('html')
       .send(
@@ -638,6 +692,13 @@ export function createApp(config: AppConfig, store?: Store) {
         ),
       );
   };
+  app.get('/preview/:id', cloud, auth, async (req, res) => {
+    await previewAccess(req.params.id, res.locals.session!.userId);
+    await shell(req, res);
+  });
+  app.use('/preview', () => {
+    throw new ApiError(404, 'PREVIEW_NOT_FOUND', 'Private preview unavailable.');
+  });
   app.get('/index.html', shell);
   app.use(
     express.static(web, {
@@ -680,7 +741,15 @@ export function createApp(config: AppConfig, store?: Store) {
     }
     if (status === 500)
       console.error('API request failed:', error instanceof Error ? error.name : 'unknown');
-    res.status(status).json({ error: { code, message } });
+    if (_req.path.startsWith('/preview/')) {
+      res.setHeader('Cache-Control', 'no-store');
+      res
+        .status(status)
+        .type('html')
+        .send(
+          '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Private preview unavailable</title><h1>Private preview unavailable</h1><p>Use the account and browser that opened this preview. The link does not share a website.</p><p><a href="/signin">Sign in</a> · <a href="/dashboard">Dashboard</a></p></html>',
+        );
+    } else res.status(status).json({ error: { code, message } });
   });
   return app;
 }

@@ -56,6 +56,7 @@ export default function SourceEditor({
         ))}
       </div>
       <CodeMirror
+        key={`${projectId}:${tab}`}
         theme="dark"
         aria-label={`Custom ${tab.toUpperCase()} source`}
         value={code[tab]}

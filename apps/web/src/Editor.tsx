@@ -15,7 +15,6 @@ import {
   type ReactElement,
 } from 'react';
 import {
-  ArrowLeft,
   ArrowUp,
   ArrowDown,
   ArrowUpRight,
@@ -55,6 +54,7 @@ import { ColorPicker, PaletteContext } from './components/ColorPicker';
 import { NumericInput } from './components/NumericInput';
 import { AssetSelector } from './components/AssetSelector';
 import { PreviewWorkspace } from './components/PreviewWorkspace';
+import { PrivatePreviewDialog } from './components/PrivatePreviewDialog';
 import { ButtonDesigner, SocialPresets, ControlRange } from './components/ButtonDesigner';
 import { EffectsControls, GradientControls, TypographyControls } from './components/ExtraControls';
 import * as storage from './storage';
@@ -234,7 +234,8 @@ export default function Editor({
     [urls, setUrls] = useState<Record<string, string>>({}),
     [assetTick, setAssetTick] = useState(0),
     [runtimeError, setRuntimeError] = useState(''),
-    [showAdd, setShowAdd] = useState(false);
+    [showAdd, setShowAdd] = useState(false),
+    [showPrivatePreview, setShowPrivatePreview] = useState(false);
   const iframe = useRef<HTMLIFrameElement>(null),
     dragId = useRef('');
   const [category, setCategory] = useState(() =>
@@ -697,8 +698,8 @@ export default function Editor({
       >
         <header className="studio-header">
           <button
-            className="icon-button"
-            aria-label="Back to projects"
+            className="button outline small studio-dashboard"
+            aria-label="Dashboard"
             onClick={() =>
               void run(async () => {
                 await storage.saveProject(latest.current);
@@ -706,11 +707,8 @@ export default function Editor({
               })
             }
           >
-            <ArrowLeft size={19} />
+            <Layers size={16} /> Dashboard
           </button>
-          <span className="studio-brand">
-            <Layers size={20} />
-          </span>
           <div className="project-title">
             <input
               aria-label="Project name"
@@ -731,6 +729,15 @@ export default function Editor({
             <SaveStatus id={p.id} local={saveStatus} account={account} />
           </div>
           <div className="studio-actions">
+            <button
+              className="button outline small private-preview-button"
+              aria-label="Open private preview"
+              disabled={working}
+              onClick={() => setShowPrivatePreview(true)}
+            >
+              <ArrowUpRight size={16} />
+              <span>Private preview</span>
+            </button>
             <button
               className="icon-button"
               aria-label="Undo"
@@ -790,6 +797,14 @@ export default function Editor({
             </button>
           </div>
         </header>
+        {showPrivatePreview && (
+          <PrivatePreviewDialog
+            projectId={p.id}
+            account={account}
+            save={() => storage.saveProject(latest.current)}
+            close={() => setShowPrivatePreview(false)}
+          />
+        )}
         <nav className="category-navigation" aria-label="Editor categories">
           <input
             aria-label="Search settings"

@@ -342,7 +342,7 @@ test('retries failed uploads and downloads automatically, warns before incomplet
       .toBe(2);
     account = (await fixture.store.accounts.findOne({ _id: user }))!;
     expect(account.assets).toHaveLength(1);
-    await b.getByRole('button', { name: 'Back to projects' }).click();
+    await b.getByRole('button', { name: 'Dashboard' }).click();
     await b.getByRole('button', { name: 'Open project', exact: true }).click();
     await category(b, 'Assets').click();
     await expect(

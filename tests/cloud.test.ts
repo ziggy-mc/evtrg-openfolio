@@ -493,3 +493,35 @@ it('requires a new explicit cloud opt-in to reuse original bytes after workspace
   expect(local.status).toBe('local');
   expect(await getSyncJob(p.id)).toBeDefined();
 });
+
+it('coalesces a project pull and automatic retry while media is already downloading', async () => {
+  const p = newProject(),
+    a = account(),
+    blob = new Blob(['shared download']);
+  const meta = {
+    id: newId(),
+    name: 'shared.png',
+    mime: 'image/png',
+    size: blob.size,
+    hash: await fingerprint(blob),
+  };
+  p.assets = [meta];
+  const local = await saveProject({
+    ...p,
+    cloud: { generation: a.generation, revision: 1, hash: 'doc' },
+  });
+  let release: (value: Response) => void = () => {};
+  const response = new Promise<Response>((resolve) => {
+    release = resolve;
+  });
+  const remote = vi.spyOn(globalThis, 'fetch').mockReturnValue(response);
+  const { hydrateAssets } = await import('../apps/web/src/cloud');
+  const manifest = [{ ...meta, projectId: p.id, ready: true }];
+  const first = hydrateAssets(local, a, manifest),
+    second = hydrateAssets(local, a, manifest);
+  await vi.waitFor(() => expect(remote).toHaveBeenCalledOnce());
+  release(new Response(blob));
+  await Promise.all([first, second]);
+  expect(remote).toHaveBeenCalledOnce();
+  expect(await (await getAssets(p.id))[0].blob?.text()).toBe('shared download');
+});

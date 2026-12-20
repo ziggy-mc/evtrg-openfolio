@@ -22,7 +22,7 @@ export default defineConfig(({ mode }) => {
         },
         workbox: {
           navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/preview(?:\/|$)/],
           globPatterns: ['**/*.{js,css,html,svg,woff2}'],
           maximumFileSizeToCacheInBytes: 4000000,
         },
@@ -33,7 +33,10 @@ export default defineConfig(({ mode }) => {
       host: '0.0.0.0',
       port: Number(env.DEV_PORT || 3000),
       strictPort: true,
-      proxy: { '/api': env.BACKEND_URL || `http://127.0.0.1:${env.PORT || 3001}` },
+      proxy: {
+        '/api': env.BACKEND_URL || `http://127.0.0.1:${env.PORT || 3001}`,
+        '/preview': env.BACKEND_URL || `http://127.0.0.1:${env.PORT || 3001}`,
+      },
     },
     build: { chunkSizeWarningLimit: 900 },
   };

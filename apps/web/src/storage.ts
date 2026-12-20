@@ -27,7 +27,14 @@ export type SyncJob = {
   deleteAssetIds?: string[];
 };
 export const storageChanged = () => {
-  if (typeof window !== 'undefined') window.dispatchEvent(new Event('project-storage'));
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('project-storage'));
+    if (typeof BroadcastChannel !== 'undefined') {
+      const channel = new BroadcastChannel('openfolio-local-projects');
+      channel.postMessage('changed');
+      channel.close();
+    }
+  }
 };
 interface Database extends DBSchema {
   outbox: { key: string; value: SyncJob };

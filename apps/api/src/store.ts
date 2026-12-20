@@ -47,18 +47,23 @@ export type Account = {
   assets: CloudAsset[];
 };
 export type Session = { _id: string; userId: string; csrf: string; expiresAt: Date };
+export type PrivatePreview = { _id: string; owner: string; projectId: string; expiresAt: Date };
 export class Store {
   accounts: Collection<Account>;
   sessions: Collection<Session>;
+  previews: Collection<PrivatePreview>;
   constructor(
     public db: Db,
     public config: AppConfig,
   ) {
     this.accounts = db.collection<Account>('accounts');
     this.sessions = db.collection<Session>('sessions');
+    this.previews = db.collection<PrivatePreview>('privatePreviews');
   }
   async init() {
     await this.sessions.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+    await this.previews.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+    await this.previews.createIndex({ owner: 1 });
     await this.accounts.createIndex({ 'retention.expiresAt': 1 });
     await mkdir(this.config.assetDir, { recursive: true, mode: 0o700 });
   }

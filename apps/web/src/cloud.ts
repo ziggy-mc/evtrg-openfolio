@@ -208,7 +208,16 @@ type ProjectResponse = {
 
 // Cache hydration is independent of configuration reconciliation and the upload outbox.
 // A missing row is durable retry state, including after a refresh or sign-in.
-export async function hydrateAssets(p: LocalProject, a: Account, manifest?: Account['assets']) {
+const hydrationRuns = new Map<string, Promise<void>>();
+export function hydrateAssets(p: LocalProject, a: Account, manifest?: Account['assets']) {
+  const key = JSON.stringify([p.id, a.generation, p.assets]);
+  const running = hydrationRuns.get(key);
+  if (running) return running;
+  const work = hydrateProjectAssets(p, a, manifest).finally(() => hydrationRuns.delete(key));
+  hydrationRuns.set(key, work);
+  return work;
+}
+async function hydrateProjectAssets(p: LocalProject, a: Account, manifest?: Account['assets']) {
   if (p.cloud?.generation !== a.generation) return;
   if (!manifest) {
     const data = await api<ProjectResponse>(`/projects/${p.id}`, {}, a);

@@ -4,6 +4,7 @@ import { CloudProjects } from './components/CloudProjects';
 import { startAutoSync } from './sync';
 import { Notifications, type Notice } from './components/Notifications';
 import { appBuild } from './build';
+import { announceAccountChange } from './private-preview';
 import React, { Suspense, lazy, useEffect, useState, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
@@ -38,6 +39,7 @@ import { importProject } from './archive';
 import { readableBytes, safeExport } from './actions';
 import './style.css';
 const Editor = lazy(() => import('./Editor'));
+const PrivatePreviewPage = lazy(() => import('./components/PrivatePreviewPage'));
 class Boundary extends React.Component<{ children: React.ReactNode }, { error: string }> {
   state = { error: '' };
   static getDerivedStateFromError(error: Error) {
@@ -70,6 +72,9 @@ function App() {
     [storageWarning, setStorageWarning] = useState(false),
     [updateReady, setUpdateReady] = useState(false);
   const updateSW = useRef<(reload?: boolean) => Promise<void>>(async () => {});
+  useEffect(() => {
+    announceAccountChange();
+  }, [account?.csrf]);
   useEffect(() => {
     updateSW.current = registerSW({ onNeedRefresh: () => setUpdateReady(true) });
   }, []);
@@ -254,8 +259,8 @@ function App() {
             </Link>
           </nav>
           <div className="header-actions">
-            <Link to="/dashboard" className="quiet">
-              {account ? 'My workspace' : 'My projects'}
+            <Link to="/dashboard" className="button outline small dashboard-shortcut">
+              <Layers size={15} /> Dashboard
             </Link>
             <Link to="/signin" className="button dark small">
               {account ? 'Account' : 'Start building'} <ArrowUpRight size={15} />
@@ -1125,6 +1130,10 @@ function DocumentPage({
       intro: 'Your exported site is ordinary files. Keep them, change them, host them anywhere.',
       sections: [
         [
+          'Private browser preview',
+          'In the builder, choose Open private preview, allow access, then open the preview URL in a new tab. It uses the latest settings and files saved in this browser and requires your signed-in account. You can revoke access from the same dialog. Sending this link does not share or publish your website; use an export for hosting.',
+        ],
+        [
           '1. Download your website',
           'Choose Export Website in the studio or dashboard. Edit the ZIP filename and choose None, Vercel, Render, Self-hosted, or Docker. The included-file summary follows your selection. Website exports contain runtime files and the selected deployment configuration; editable project data belongs in a separate Project Backup.',
         ],
@@ -1189,6 +1198,10 @@ function DocumentPage({
           'Discord sign-in requests only identify. We store a Discord account identifier, display name, hashed expiring sessions, and the cloud content you explicitly choose to save. Discord tokens are discarded after sign-in and revocation is attempted. We do not request email, friends, guilds, messages, or connections.',
         ],
         [
+          'Private preview permissions',
+          'An optional private preview URL requires sign-in and explicit permission in this browser. Project settings and files remain in browser storage unless you separately enable cloud saving. The server stores only an account-bound preview identifier, local project identifier and expiration date. Permission can be revoked and expires automatically; account deletion removes these records. Other accounts cannot use the link.',
+        ],
+        [
           'Automatic deletion',
           'Cloud workspaces expire after seven days without meaningful edits by default. Views, normal sign-ins, previews, exports, polling, and unchanged saves do not reset the timer. Extended Retention protects for 21 days. A deliberate return in the final 72 hours adds one normal seven-day cycle after protection ends. Next activation is 35 days after activation. Instance operators can configure quotas and periods; account settings show authoritative timestamps.',
         ],
@@ -1237,7 +1250,7 @@ function DocumentPage({
         ],
         [
           'Do I need an account?',
-          'No. Choose Continue as Guest. All editing tools, media, templates, imports, and ZIP exports work locally. Discord sign-in only enables optional cloud synchronization.',
+          'No. Choose Continue as Guest. Editing, in-editor preview, media, templates, imports, and ZIP exports work locally. Discord sign-in enables optional cloud synchronization and permission-protected private preview URLs.',
         ],
         [
           'Can I remove the footer?',
@@ -1292,7 +1305,13 @@ function DocumentPage({
 createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <Boundary>
-      <App />
+      {location.pathname.startsWith('/preview/') ? (
+        <Suspense fallback={<div className="loading">Verifying private preview…</div>}>
+          <PrivatePreviewPage id={location.pathname.split('/')[2]} />
+        </Suspense>
+      ) : (
+        <App />
+      )}
     </Boundary>
   </React.StrictMode>,
 );

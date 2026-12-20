@@ -108,7 +108,7 @@ test('latest metadata, custom source and favicon survive standalone export and b
   } finally {
     server?.kill();
   }
-  await page.getByRole('button', { name: 'Back to projects' }).click();
+  await page.getByRole('button', { name: 'Dashboard' }).click();
   await page.getByRole('button', { name: /Download Project Backup My new space/ }).click();
   const backupDownload = page.waitForEvent('download');
   await page
@@ -202,7 +202,7 @@ test('automatic cloud saves cross profiles, survive offline refresh, and reconci
     await expect(page.getByLabel('Display name', { exact: true })).toHaveValue(
       'Offline draft restored',
     );
-    await page.getByRole('button', { name: 'Back to projects' }).click();
+    await page.getByRole('button', { name: 'Dashboard' }).click();
     await expect(page.locator('.project-tile')).toHaveCount(1);
     await page.getByRole('button', { name: 'Open project', exact: true }).click();
     await expect(page.getByLabel('Display name', { exact: true })).toHaveValue(
@@ -212,7 +212,7 @@ test('automatic cloud saves cross profiles, survive offline refresh, and reconci
       (await fixture.store.accounts.findOne({ _id: 'sync-journey' }))!.projects[0].revision,
     ).toBe(revision);
     // Other profile pulls latest, then both make independent edits.
-    await remote.getByRole('button', { name: 'Back to projects' }).click();
+    await remote.getByRole('button', { name: 'Dashboard' }).click();
     await remote.getByRole('button', { name: 'Open project', exact: true }).click();
     await expect(remote.getByLabel('Display name', { exact: true })).toHaveValue(
       'Offline draft restored',
@@ -238,12 +238,12 @@ test('automatic cloud saves cross profiles, survive offline refresh, and reconci
       'Cloud conflict',
       { timeout: 20000 },
     );
-    await page.getByRole('button', { name: 'Back to projects' }).click();
+    await page.getByRole('button', { name: 'Dashboard' }).click();
     await page.getByRole('button', { name: 'Open project', exact: true }).click();
     await expect(page.getByLabel('Display name', { exact: true })).toHaveValue(
       'Other device final',
     );
-    await page.getByRole('button', { name: 'Back to projects' }).click();
+    await page.getByRole('button', { name: 'Dashboard' }).click();
     await expect(page.locator('.project-tile')).toHaveCount(2);
     expect((await fixture.store.accounts.findOne({ _id: 'sync-journey' }))!.projects).toHaveLength(
       1,
@@ -472,7 +472,7 @@ test('asset quota fallback, missing files, shared copies and versioned replaceme
     await expect(
       remote.locator('.editor-asset').filter({ hasText: 'local-two.png' }),
     ).toContainText('Unavailable on this device');
-    await page.getByRole('button', { name: 'Back to projects' }).click();
+    await page.getByRole('button', { name: 'Dashboard' }).click();
     await page
       .locator('.cloud-project')
       .first()
@@ -484,7 +484,7 @@ test('asset quota fallback, missing files, shared copies and versioned replaceme
           (await fixture.store.accounts.findOne({ _id: 'asset-journey' }))?.projects.length,
       )
       .toBe(2);
-    await page.getByRole('button', { name: 'Back to projects' }).click();
+    await page.getByRole('button', { name: 'Dashboard' }).click();
     await page
       .locator('.cloud-project')
       .first()
@@ -533,7 +533,7 @@ test('asset quota fallback, missing files, shared copies and versioned replaceme
       ),
     ).toHaveLength(2);
     // Delete the last cloud reference offline; its durable removal resumes after refresh.
-    await remote.getByRole('button', { name: 'Back to projects' }).click();
+    await remote.getByRole('button', { name: 'Dashboard' }).click();
     await expect(remote.locator('.cloud-project')).toHaveCount(2);
     await remote
       .locator('.cloud-project')

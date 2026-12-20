@@ -76,7 +76,7 @@ test('guest edits, exports local media with a custom filename, reimports, and wo
   expect(Object.keys(files).some((n) => n.startsWith('assets/'))).toBe(true);
   expect(files['server.js']).toBeUndefined();
   expect(files['project.json']).toBeUndefined();
-  await page.getByRole('button', { name: 'Back to projects' }).click();
+  await page.getByRole('button', { name: 'Dashboard' }).click();
   await page
     .getByRole('button', { name: 'Download Project Backup My new space', exact: true })
     .click();

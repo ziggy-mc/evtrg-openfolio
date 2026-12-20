@@ -39,6 +39,10 @@ Cloud workspaces expire on reads and on worker scans. Generation tokens stop sta
 
 No advertising, analytics, fingerprinting, mandatory branding, or external platform dependencies are embedded in base exports. Optional user-added remote links/embeds/code are documented. Hosting provider/Discord logs and operator backups are governed by their policies. See BACKUPS.md for deletion semantics.
 
+## Private browser preview URLs
+
+The private preview entrypoint authenticates the session and checks an account-bound, expiring grant before serving its no-store application shell. An authorized API check and matching IndexedDB permission precede local project/media reads. Only grant metadata is kept server-side; project bytes remain local unless independently opted into cloud saving. The viewer reuses the opaque-origin preview sandbox and rechecks access on focus, account changes and every 15 seconds. Offline access fails closed. Preview URLs are excluded from service-worker navigation fallback and proxied to the API in development. See [PRIVATE_PREVIEW.md](PRIVATE_PREVIEW.md).
+
 ## Automatic saving and revisions
 
 Local content and its pending sync entry commit together in IndexedDB v2. Local revisions count persisted meaningful content changes, excluding device/cloud metadata and timestamps. Stable, sorted content serialization is shared by browser and API. The outbox records a mutation ID, target revision/hash, retry state, and renewable cross-tab lease. Requests time out in 30 seconds; leases expire after 45 seconds and renew between requests. Network failures back off up to 60 seconds, reconnect/focus wakes the queue, and page exit releases owned leases where the browser permits. A crashed page may leave a lease until expiry. Session/network failures retry; permanent request errors and conflicting writes have explicit recovery controls. Quota overflow stays local, and eligible files are reconsidered automatically when space is available.

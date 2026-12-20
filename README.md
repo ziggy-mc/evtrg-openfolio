@@ -6,6 +6,8 @@ See [the cloud asset synchronization fix and verification report](docs/CLOUD_ASS
 
 See [the Phase 4 release report](docs/PHASE4.md) for clean website exports, deployment targets, Project Backups, unified navigation, and production verification. [Phase 3 notes](docs/PHASE3.md) cover automatic cloud saving and retention-safe revisions. [Phase 2 notes](docs/PHASE2.md) cover startup and environment configuration.
 
+The public header and builder both have a visible **Dashboard** shortcut. **Open private preview** creates an account-protected URL for this browser’s latest saved draft after explicit permission. It reads local media without publishing the site or enabling cloud saving. Other accounts receive an access error. See [private preview usage and access rules](docs/PRIVATE_PREVIEW.md).
+
 ## Quick start
 
 Requires Node.js **22 or newer** and npm. MongoDB and Discord are only needed for optional cloud features.

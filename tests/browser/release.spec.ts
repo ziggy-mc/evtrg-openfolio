@@ -169,7 +169,7 @@ test('guest exports each deployment target, runs the exact Vercel command and re
   }
   const after = await backup(page);
   expect(strFromU8(after.files['project.json'])).toBe(original);
-  await page.getByRole('button', { name: 'Back to projects' }).click();
+  await page.getByRole('button', { name: 'Dashboard' }).click();
   await page.getByLabel('Import backup', { exact: true }).setInputFiles(after.path);
   await expect(page.getByLabel('Display name', { exact: true })).toHaveValue('Release Guest');
   await category(page, 'Metadata & embeds').click();
