@@ -295,6 +295,16 @@ function App() {
       {children}
     </a>
   );
+  const logout = () =>
+    void run(async () => {
+      if (!account) return;
+      await flushProject();
+      await api('/logout', { method: 'POST' }, account);
+      setAccount(undefined);
+      rememberGuest();
+      navigate('/dashboard');
+      notify('Signed out. Local projects are still here.');
+    });
   return (
     <>
       <a className="skip-link" href={editorId ? '#editor-main' : '#main-content'}>
@@ -308,17 +318,7 @@ function App() {
         name={server?.branding.name}
         discord={!!server?.discord}
         navigate={navigate}
-        logout={() =>
-          void run(async () => {
-            if (!account) return;
-            await flushProject();
-            await api('/logout', { method: 'POST' }, account);
-            setAccount(undefined);
-            rememberGuest();
-            navigate('/dashboard');
-            notify('Signed out. Local projects are still here.');
-          })
-        }
+        logout={logout}
       />
       {creation && (
         <ProjectCreationDialog close={() => setCreation(undefined)} create={finishCreation} />
@@ -354,6 +354,8 @@ function App() {
             <Editor
               key={selected.id}
               initial={selected}
+              onNavigate={navigate}
+              onLogout={logout}
               account={account}
               notify={notify}
               refreshAccount={refreshAccount}
@@ -979,7 +981,7 @@ function App() {
           <div>
             <Link to="/" className="brand">
               <Layers size={21} />
-              {server?.branding.name || branding.name}
+              Eventriggers' {server?.branding.name || branding.name}
             </Link>
             <p>
               A little corner of the internet.

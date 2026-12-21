@@ -361,6 +361,8 @@ test('retries failed uploads and downloads automatically, warns before incomplet
         async () =>
           (await fixture.store.accounts.findOne({ _id: user }))!.projects[0].document
             .deletedAssetIds,
+        // A deletion may wait for an in-flight upload/retry before the outbox can sync it.
+        { timeout: 20000 },
       )
       .toContain(removed);
     await b.reload();

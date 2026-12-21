@@ -1,0 +1,458 @@
+/* One workspace owns the available space. Native hidden also removes inactive
+   panels from keyboard navigation, regardless of older desktop display rules. */
+.studio > [hidden],
+.studio [hidden] {
+  display: none !important;
+}
+.preview-height-mode {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+}
+.preview-height-mode input {
+  width: 18px;
+  height: 18px;
+}
+.project-information {
+  width: min(520px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  padding: 24px;
+  overflow: auto;
+}
+.project-information .row {
+  justify-content: space-between;
+  gap: 12px;
+}
+.project-information h2 {
+  font-size: 20px;
+}
+.project-information > p {
+  margin-block: 16px;
+  overflow-wrap: anywhere;
+}
+.project-information .save-status.expanded .save-status-details {
+  position: static;
+  width: auto;
+  max-width: none;
+  box-shadow: none;
+  margin-top: 12px;
+}
+.project-information .icon-button {
+  min-width: 44px;
+  min-height: 44px;
+}
+.compact-project-actions {
+  display: flex;
+  flex: none;
+  gap: 4px;
+}
+.studio.fullscreen,
+.editing-project .studio.fullscreen {
+  position: fixed;
+  inset: auto;
+  top: var(--editor-top, 0px);
+  left: var(--editor-left, 0px);
+  width: var(--editor-width, 100vw);
+  height: var(--editor-height, 100dvh);
+  z-index: 50;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr) !important;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
+}
+.studio.fullscreen > .studio-header {
+  display: none;
+}
+.studio.fullscreen > .preview-area {
+  display: flex;
+  grid-area: 1 / 1;
+}
+
+/* Dedicated touch layout, also used by short windows and tablet landscape. */
+@media (max-width: 1100px), (max-height: 600px) {
+  .editing-project {
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+  .editing-project .global-navigation.compact {
+    display: none;
+  }
+}
+.studio[data-compact='true'],
+.editing-project .studio[data-compact='true'] {
+  position: fixed;
+  inset: auto;
+  top: var(--editor-top, 0px);
+  left: var(--editor-left, 0px);
+  width: var(--editor-width, 100vw);
+  height: var(--editor-height, 100dvh);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: calc(60px + env(safe-area-inset-top)) minmax(0, 1fr) calc(
+      56px + env(safe-area-inset-bottom)
+    );
+  padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left);
+  z-index: 10;
+}
+.studio[data-compact='true'] > .studio-header {
+  grid-area: 1 / 1;
+  display: flex;
+  flex-wrap: nowrap;
+  min-height: 0;
+  height: auto;
+  gap: 6px;
+  padding: env(safe-area-inset-top) 8px 0;
+  overflow: visible;
+  z-index: 20;
+}
+.studio[data-compact='true'] .studio-dashboard,
+.studio[data-compact='true'] .studio-export,
+.studio[data-compact='true'] .project-actions-menu > summary {
+  display: grid;
+  place-items: center;
+  min-width: 44px;
+  width: 44px;
+  min-height: 44px;
+  height: 44px;
+  padding: 0;
+  margin: 0;
+  flex: none;
+}
+.studio[data-compact='true'] .studio-dashboard span,
+.studio[data-compact='true'] .studio-export span,
+.studio[data-compact='true'] .project-type-label {
+  display: none;
+}
+.studio[data-compact='true'] .project-title {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+.studio[data-compact='true'] .project-title input {
+  width: 100%;
+  max-width: none;
+  min-height: 24px;
+  font-size: 16px !important;
+  text-overflow: ellipsis;
+}
+.studio[data-compact='true'] .compact-save-status {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 16px;
+}
+.studio[data-compact='true'] .project-actions-menu > [role='menu'] {
+  max-height: calc(var(--editor-height, 100dvh) - 80px - env(safe-area-inset-top));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.studio[data-compact='true'] .project-actions-menu [role='menuitem'] {
+  min-height: 44px;
+  width: 100%;
+  margin: 0;
+  padding: 10px;
+  font-size: 14px;
+  border: 0;
+  justify-content: flex-start;
+}
+.studio[data-compact='true'] > .preview-area,
+.studio[data-compact='true'] > .studio-left,
+.studio[data-compact='true'] > .studio-right,
+.studio[data-compact='true'] > .category-navigation {
+  grid-area: 2 / 1;
+  min-height: 0;
+  min-width: 0;
+  height: auto;
+  width: auto;
+  border: 0;
+  margin: 0;
+}
+.studio[data-compact='true'] > .preview-area {
+  display: flex;
+}
+.studio[data-compact='true'] > .studio-left,
+.studio[data-compact='true'] > .studio-right,
+.studio[data-compact='true'] > .category-navigation {
+  display: block;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 16px;
+}
+.studio[data-compact='true'] .category-navigation {
+  padding: 16px;
+}
+.studio[data-compact='true'] .category-navigation > input {
+  height: 44px;
+  width: 100%;
+}
+.studio[data-compact='true'] .category-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: 16px;
+  align-items: start;
+  height: auto;
+  overflow: visible;
+}
+.studio[data-compact='true'] .navigation-group > summary,
+.studio[data-compact='true'] .navigation-group button {
+  min-height: 44px;
+  font-size: 14px;
+}
+.studio[data-compact='true'] .category-back,
+.studio[data-compact='true'] .context-heading > .tiny-button {
+  display: none;
+}
+.studio[data-compact='true'] .properties {
+  height: auto;
+  max-height: none;
+  overflow: visible;
+  padding-bottom: 24px;
+}
+.studio[data-compact='true'] input:not([type='checkbox']):not([type='range']):not([type='color']),
+.studio[data-compact='true'] select,
+.studio[data-compact='true'] textarea {
+  font-size: 16px !important;
+}
+.studio[data-compact='true']
+  .properties
+  input:not([type='checkbox']):not([type='range']):not([type='color']),
+.studio[data-compact='true'] .properties select,
+.studio[data-compact='true'] .asset-selector .button,
+.studio[data-compact='true'] .properties button.icon-button {
+  min-height: 44px;
+}
+.studio[data-compact='true'] > .mobile-studio-tabs {
+  position: static;
+  grid-area: 3 / 1;
+  display: flex;
+  height: auto;
+  min-height: 0;
+  padding: 0 0 env(safe-area-inset-bottom);
+  border-top: 1px solid var(--border);
+  z-index: 11;
+}
+.studio[data-compact='true'] .mobile-studio-tabs > button {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  min-height: 44px;
+  padding: 4px;
+  overflow: hidden;
+}
+.studio[data-compact='true'] .preview-toolbar {
+  flex-wrap: nowrap;
+  height: 48px;
+  min-height: 48px;
+  padding: 0 6px;
+  gap: 4px;
+  overflow: visible;
+  z-index: 6;
+}
+.studio[data-compact='true'] .preview-toolbar > .actions {
+  margin: 0;
+  flex: none;
+}
+.studio[data-compact='true'] .preview-toolbar .icon-button,
+.studio[data-compact='true'] .preview-fit,
+.studio[data-compact='true'] .preview-settings > summary {
+  min-width: 44px;
+  min-height: 44px;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+}
+.studio[data-compact='true'] .preview-fit {
+  width: auto;
+  padding-inline: 8px;
+  font-size: 13px;
+  white-space: nowrap;
+  border-radius: 6px;
+}
+.studio[data-compact='true'] .preview-fit.active {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+}
+.studio[data-compact='true'] .preview-device-select {
+  flex: 1;
+  min-width: 0;
+  width: 130px;
+  max-width: 220px;
+  min-height: 44px;
+  padding: 6px 8px !important;
+}
+.studio[data-compact='true'] .preview-scroll {
+  padding: 8px;
+  overflow: auto;
+  touch-action: pan-x pan-y pinch-zoom;
+}
+.preview-settings > summary {
+  display: grid;
+  place-items: center;
+  list-style: none;
+  cursor: pointer;
+  border-radius: 6px;
+}
+.preview-settings > summary::-webkit-details-marker {
+  display: none;
+}
+.preview-settings[open] > summary {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.preview-settings-content {
+  position: absolute;
+  right: 8px;
+  top: 48px;
+  width: min(360px, calc(100% - 16px));
+  max-height: calc(var(--editor-height, 100dvh) - 160px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 16px 40px #0009;
+  background: var(--surface);
+  display: grid;
+  gap: 12px;
+}
+.studio[data-compact='true'] .preview-settings-content .preview-footer {
+  padding: 0;
+  border: 0;
+  display: grid;
+  gap: 12px;
+}
+.studio[data-compact='true'] .preview-settings-content .numeric-input {
+  width: 92px;
+  max-width: 100%;
+  min-height: 44px;
+}
+.studio[data-compact='true'] .preview-mode button,
+.studio[data-compact='true'] .preview-settings-content button {
+  min-height: 44px;
+  font-size: 14px;
+}
+.studio[data-compact='true'] .preview-settings-content .preview-height-mode {
+  padding: 0;
+  min-height: 44px;
+}
+.studio[data-compact='true'] .zoom-controls {
+  flex-wrap: wrap;
+}
+.studio[data-compact='true'] .preview-page-select {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+}
+.studio[data-compact='true'] .preview-page-select select {
+  max-width: 100%;
+  min-height: 44px;
+}
+/* A side rail leaves more vertical space in short, wide windows. */
+@media (min-width: 620px) and (max-height: 600px) {
+  .studio[data-compact='true'],
+  .editing-project .studio[data-compact='true'] {
+    grid-template: calc(56px + env(safe-area-inset-top)) minmax(0, 1fr) / 88px minmax(0, 1fr);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .studio[data-compact='true'] > .studio-header {
+    grid-area: 1 / 1 / 2 / -1;
+  }
+  .studio[data-compact='true'] > .mobile-studio-tabs {
+    grid-area: 2 / 1;
+    flex-direction: column;
+    border-top: 0;
+    border-right: 1px solid var(--border);
+    padding: 0;
+  }
+  .studio[data-compact='true'] > .preview-area,
+  .studio[data-compact='true'] > .studio-left,
+  .studio[data-compact='true'] > .studio-right,
+  .studio[data-compact='true'] > .category-navigation {
+    grid-area: 2 / 2;
+  }
+  .studio[data-compact='true'] .preview-frame {
+    margin-block: 0;
+  }
+}
+.studio[data-compact='true'].fullscreen,
+.editing-project .studio[data-compact='true'].fullscreen {
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
+  z-index: 50;
+}
+.studio[data-compact='true'].fullscreen > .studio-header {
+  display: none;
+}
+.studio[data-compact='true'].fullscreen > .preview-area {
+  grid-area: 1 / 1;
+}
+.studio .preview-settings {
+  padding: 0;
+  margin: 0;
+  border: 0;
+  flex: none;
+}
+.studio .preview-settings > summary,
+.studio .project-actions-menu > summary {
+  padding: 0;
+  justify-content: center;
+  align-items: center;
+}
+.studio .preview-settings > summary::after {
+  display: none;
+}
+@media (max-width: 1100px), (max-height: 600px) {
+  .editing-project .export-dialog {
+    max-height: calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .editing-project .export-dialog input:not([type='checkbox']),
+  .editing-project .export-dialog select,
+  .editing-project .export-dialog textarea {
+    font-size: 16px !important;
+    min-height: 44px;
+  }
+  .editing-project .export-dialog button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+/* The full title/status area focuses the project name, with a 48px target. */
+.studio[data-compact='true'] .project-title {
+  position: relative;
+  height: 48px;
+}
+.studio[data-compact='true'] .project-title input {
+  height: 48px;
+  min-height: 44px;
+  padding: 0 0 18px !important;
+}
+.studio[data-compact='true'] .compact-save-status {
+  position: absolute;
+  bottom: 0;
+  inset-inline: 0;
+  pointer-events: none;
+}
+.project-information .save-status,
+.project-information .save-status-details {
+  font-size: 13px;
+}
+.studio[data-compact='true'] .project-actions-menu .sync-button span {
+  display: inline;
+}

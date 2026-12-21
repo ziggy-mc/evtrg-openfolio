@@ -20,9 +20,10 @@ describe('portable renderer and validated schema', () => {
   });
   it('footer remains completely removed after export', () => {
     const p = newProject();
+    expect(p.config.footer.text).toBe("Eventriggers' Openfolio");
     p.config.footer.visible = false;
     const { html } = renderProject(p, {});
-    expect(html).not.toContain('Made with');
+    expect(html).not.toContain('Eventriggers');
     expect(html).not.toContain('class="footer"');
   });
   it('uses only relative stable paths for exported assets', () => {

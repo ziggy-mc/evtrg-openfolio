@@ -300,7 +300,7 @@ test('one navigation preserves the project, covers every category, search and mo
     .getByRole('button', { name: 'Edit Layout', exact: true })
     .click();
   await expect(page.getByLabel('Glass blur', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: '← All categories', exact: true }).click();
+  await page.getByRole('button', { name: 'Categories', exact: true }).click();
   await category(page, 'Overview').click();
   await expect(page.getByRole('heading', { name: 'Your canvas' })).toBeVisible();
   await category(page, 'Profile').click();

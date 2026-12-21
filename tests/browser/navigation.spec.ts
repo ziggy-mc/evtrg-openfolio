@@ -138,7 +138,10 @@ for (const width of [1440, 768, 390])
     ).toBeVisible();
     await page.keyboard.press('Escape');
     await page.getByRole('button', { name: 'Open Editor', exact: true }).click();
-    await page.getByRole('link', { name: 'Docs', exact: true }).click();
+    if (width <= 1100) {
+      await page.locator('.project-actions-menu > summary').click();
+      await page.getByRole('menuitem', { name: 'Documentation', exact: true }).click();
+    } else await page.getByRole('link', { name: 'Docs', exact: true }).click();
     await expect(page).toHaveURL(/\/docs$/);
     await page.goBack();
     await page.reload();
@@ -183,7 +186,16 @@ test('cloud navigation keeps one project card, opens cached work offline and pre
       .getByRole('dialog')
       .getByRole('button', { name: 'Create project', exact: true })
       .click();
-    await first.getByLabel('Project name', { exact: true }).fill('Cloud notes');
+    // Creation is asynchronous: wait until its name field has left the dialog,
+    // then edit the project header rather than the still-closing creation form.
+    await expect(first.locator('.project-creation-dialog')).toBeHidden();
+    await first
+      .locator('.studio-header')
+      .getByLabel('Project name', { exact: true })
+      .fill('Cloud notes');
+    await expect(
+      first.locator('.studio-header').getByLabel('Project name', { exact: true }),
+    ).toHaveValue('Cloud notes');
     await first.getByLabel('Display name', { exact: true }).fill('Across devices');
     await first
       .getByLabel('Upload Profile picture', { exact: true })
@@ -204,6 +216,7 @@ test('cloud navigation keeps one project card, opens cached work offline and pre
       /Across devices/,
     );
     await cloudOpen.click();
+    await selectCategory(page, 'Profile');
     await expect(
       page.frameLocator('iframe[title="Your website live preview"]').locator('img.avatar'),
     ).toHaveJSProperty('naturalWidth', 256);
@@ -230,23 +243,25 @@ test('cloud navigation keeps one project card, opens cached work offline and pre
         .getByRole('link', { name: 'Dashboard', exact: true })
         .click();
       await cloudOpen.click();
+      await selectCategory(page, 'Profile');
     }
     await page.getByRole('button', { name: 'Dashboard', exact: true }).click();
     await remote.setOffline(true);
     await cloudOpen.click();
+    await selectCategory(page, 'Profile');
     await expect(page.getByLabel('Display name', { exact: true })).toHaveValue('Across devices');
     await page.getByLabel('Display name', { exact: true }).fill('Offline draft retained');
     await page.getByRole('button', { name: 'Dashboard', exact: true }).click();
     await cloudOpen.click();
+    await selectCategory(page, 'Profile');
     await expect(page.getByLabel('Display name', { exact: true })).toHaveValue(
       'Offline draft retained',
     );
     await remote.setOffline(false);
-    await expect(page.locator('.studio-header .save-status summary')).toContainText(
-      'Saved to cloud',
-      { timeout: 20000 },
-    );
-    await page.locator('.account-menu > summary').click();
+    await expect(
+      page.locator('.studio-header .save-status summary, .compact-save-status'),
+    ).toContainText('Saved to cloud', { timeout: 20000 });
+    await page.locator('.project-actions-menu > summary').click();
     await page.getByRole('menuitem', { name: 'Log Out', exact: true }).click();
     await expect(
       page.locator('.global-navigation').getByRole('link', { name: 'Sign In', exact: true }),

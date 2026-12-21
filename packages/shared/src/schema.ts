@@ -338,7 +338,7 @@ export function newProject(title = 'Untitled space', preset = 'minimal'): Projec
       },
       footer: {
         visible: true,
-        text: `Made with Even Trigger's ${branding.name}`,
+        text: `Eventriggers' ${branding.name}`,
         url: branding.url,
         color: dark ? '#a7afc4' : '#526c5e',
         size: 11,

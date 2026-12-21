@@ -68,7 +68,7 @@ test('guest edits, exports local media with a custom filename, reimports, and wo
   const files = unzipSync(await readFile('work/browser-backup.zip'));
   const html = strFromU8(files['index.html']);
   expect(html).toContain('River Test');
-  expect(html).not.toContain('Made with');
+  expect(html).not.toContain('Eventriggers');
   expect(html).not.toContain('blob:');
   expect(html).not.toContain('preview-select');
   expect(Object.keys(files).some((n) => n.startsWith('assets/'))).toBe(true);

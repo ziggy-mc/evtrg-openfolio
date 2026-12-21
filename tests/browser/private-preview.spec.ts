@@ -10,7 +10,11 @@ test.afterAll(async () => {
   await fixture?.close();
 });
 async function openPrivate(page: Page) {
-  await page.getByRole('button', { name: 'Open private preview', exact: true }).click();
+  const menu = page.locator('.project-actions-menu > summary');
+  if (await menu.isVisible()) {
+    await menu.click();
+    await page.getByRole('menuitem', { name: 'Open private preview', exact: true }).click();
+  } else await page.getByRole('button', { name: 'Open private preview', exact: true }).click();
   await page.getByRole('button', { name: 'Allow local preview', exact: true }).click();
   const waiting = page.waitForEvent('popup');
   await page.getByRole('link', { name: 'Open preview in new tab' }).click();
@@ -38,18 +42,20 @@ test('Dashboard stays visible on public pages and in the builder on desktop and 
   for (const width of [320, 390, 768, 1440]) {
     await page.setViewportSize({ width, height: 844 });
     await expect(page.getByRole('button', { name: 'Dashboard', exact: true })).toBeVisible();
-    await expect(
-      page.getByRole('button', { name: 'Open private preview', exact: true }),
-    ).toBeVisible();
-    for (const name of [
-      'Dashboard',
-      'Open private preview',
-      'Export Website',
-      'Download Project Backup',
-    ]) {
-      const bounds = await page.getByRole('button', { name, exact: true }).boundingBox();
-      expect(bounds!.x, `${name} at ${width}px`).toBeGreaterThanOrEqual(0);
-      expect(bounds!.x + bounds!.width, `${name} at ${width}px`).toBeLessThanOrEqual(width);
+    const compact = width <= 1100;
+    if (compact) await page.locator('.project-actions-menu > summary').click();
+    for (const name of ['Open private preview', 'Download Project Backup']) {
+      const action = page.getByRole(compact ? 'menuitem' : 'button', { name, exact: true });
+      await expect(action).toBeVisible();
+      const bounds = (await action.boundingBox())!;
+      expect(bounds.x, `${name} at ${width}px`).toBeGreaterThanOrEqual(0);
+      expect(bounds.x + bounds.width, `${name} at ${width}px`).toBeLessThanOrEqual(width);
+    }
+    if (compact) await page.keyboard.press('Escape');
+    for (const name of ['Dashboard', 'Export Website']) {
+      const bounds = (await page.getByRole('button', { name, exact: true }).boundingBox())!;
+      expect(bounds.x, `${name} at ${width}px`).toBeGreaterThanOrEqual(0);
+      expect(bounds.x + bounds.width, `${name} at ${width}px`).toBeLessThanOrEqual(width);
     }
     if (width === 320) await page.screenshot({ path: 'work/private-preview-mobile-builder.png' });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
@@ -145,5 +151,56 @@ test('private URL renders latest local bytes, denies copied links, updates, revo
     await guest.close();
     await other.close();
     await freshOwner.close();
+  }
+});
+
+test('mobile project menu preserves cloud saving, local preview permission and account logout', async ({
+  browser,
+}) => {
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+  });
+  const user = 'mobile-project-menu';
+  try {
+    await context.addCookies([await fixture.session(user)]);
+    const page = await context.newPage();
+    await createGuest(page, fixture.origin);
+    await page.locator('.project-actions-menu > summary').click();
+    await page.getByRole('menuitem', { name: 'Enable cloud saving', exact: true }).click();
+    await page.getByLabel('Display name', { exact: true }).fill('Mobile cloud draft');
+    await page
+      .getByLabel('Upload Profile picture', { exact: true })
+      .setInputFiles('tests/fixtures/square.png');
+    await expect
+      .poll(
+        async () =>
+          (await fixture.store.accounts.findOne({ _id: user }))?.assets.filter((a) => a.ready)
+            .length,
+        { timeout: 20000 },
+      )
+      .toBe(1);
+    await expect(page.locator('.compact-save-status')).toContainText('Saved to cloud');
+    await page.locator('.project-actions-menu > summary').click();
+    await page.getByRole('menuitem', { name: 'Project information', exact: true }).click();
+    await expect(page.getByRole('dialog')).toContainText('Cloud files:');
+    await page.getByLabel('Close project information').click();
+    const popup = await openPrivate(page);
+    const frame = popup.frameLocator('iframe[title="Your private website preview"]');
+    await expect(frame.getByRole('heading', { name: 'Mobile cloud draft' })).toBeVisible();
+    await expect(frame.locator('img.avatar')).toHaveJSProperty('naturalWidth', 256);
+    await page.getByLabel('Close private preview').click();
+    await page.locator('.project-actions-menu > summary').click();
+    await expect(
+      page.getByRole('menuitem', { name: 'Account Settings', exact: true }),
+    ).toBeVisible();
+    await page.getByRole('menuitem', { name: 'Log Out', exact: true }).click();
+    await expect(page.locator('.dashboard')).toBeVisible();
+    await expect(page.locator('.project-tile')).toHaveCount(1);
+    await expect(popup.locator('iframe')).toHaveCount(0);
+    expect((await context.request.get(popup.url())).status()).toBe(401);
+  } finally {
+    await context.close();
   }
 });

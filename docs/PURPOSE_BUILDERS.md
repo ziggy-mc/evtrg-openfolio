@@ -1,6 +1,6 @@
 # Purpose-specific website builders
 
-OpenFolio remains a free, account-optional, local-first builder developed under Even Trigger. The application keeps its MIT license. Exported user content and uploaded media do not automatically receive that license. No AI generation, advertising, subscriptions, or mandatory attribution were added.
+OpenFolio remains a free, account-optional, local-first builder developed under Eventrigger. The application keeps its MIT license. Exported user content and uploaded media do not automatically receive that license. No AI generation, advertising, subscriptions, or mandatory attribution were added.
 
 ## Implementation plan and precedence
 

@@ -12,6 +12,10 @@ import { registerProjectFlush } from './flush';
 import { MetadataControls } from './components/MetadataControls';
 import { searchSettings } from './settings-index';
 import { SaveStatus } from './components/SaveStatus';
+import { ActionMenu } from './components/ActionMenu';
+import { ProjectInformation } from './components/ProjectInformation';
+import { useEditorLayout } from './components/useEditorLayout';
+import './editor-layout.css';
 import {
   lazy,
   Suspense,
@@ -32,6 +36,7 @@ import {
   Code2,
   AlignLeft,
   ArrowUp,
+  ArrowLeft,
   ArrowDown,
   ArrowUpRight,
   Download,
@@ -54,6 +59,11 @@ import {
   FolderOpen,
   X,
   Copy,
+  MoreHorizontal,
+  Info,
+  BookOpen,
+  Home,
+  LogOut,
 } from 'lucide-react';
 import {
   newId,
@@ -86,6 +96,8 @@ type Props = {
   refreshAccount: () => Promise<void>;
   ensureConsent: () => Promise<Account | undefined>;
   onBack: () => Promise<void>;
+  onNavigate: (to: string) => void;
+  onLogout: () => void;
 };
 function Field({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {
   const id = useId();
@@ -216,12 +228,16 @@ export default function Editor({
   refreshAccount,
   ensureConsent,
   onBack,
+  onNavigate,
+  onLogout,
 }: Props) {
   const [history, setHistory] = useState<{
     past: LocalProject[];
     present: LocalProject;
     future: LocalProject[];
   }>({ past: [], present: initial, future: [] });
+  const { root, compact } = useEditorLayout();
+  const [showInformation, setShowInformation] = useState(false);
   const p = history.present;
   const type = projectType(p);
   const site = !!p.config.pages;
@@ -250,6 +266,14 @@ export default function Editor({
     [showPrivatePreview, setShowPrivatePreview] = useState(false);
   const iframe = useRef<HTMLIFrameElement>(null),
     dragId = useRef('');
+  useEffect(() => {
+    if (!fullscreen) return;
+    const exit = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setFullscreen(false);
+    };
+    window.addEventListener('keydown', exit);
+    return () => window.removeEventListener('keydown', exit);
+  }, [fullscreen]);
   const mediaCache = useRef<storage.PreviewAssetCache>(new Map());
   const [category, setCategory] = useState(() =>
       sessionStorage.getItem('openfolio-workspace') === 'assets'
@@ -857,24 +881,113 @@ export default function Editor({
       }
     />
   );
+  const leftControls =
+    !!purposePanel || ['overview', 'sections', 'assets', 'code'].includes(category);
+  const secondaryActions = (
+    <>
+      {type !== 'scratch' && (
+        <button
+          role={compact ? 'menuitem' : undefined}
+          className="tiny-button expand-builder"
+          onClick={() => {
+            if (
+              confirm(
+                'Expand to From Scratch? All content, assets, design settings and custom code are kept. The page layout may differ. Existing cloud links continue syncing; local projects need a separate cloud opt-in. No cloud copy is deleted.',
+              )
+            ) {
+              edit((project) => Object.assign(project, expandToScratch(project)));
+              setCategory('components');
+              setSelected('');
+              setMobileTab('controls');
+            }
+          }}
+        >
+          Expand builder
+        </button>
+      )}
+
+      <button
+        role={compact ? 'menuitem' : undefined}
+        className="button outline small private-preview-button"
+        aria-label="Open private preview"
+        disabled={working}
+        onClick={() => setShowPrivatePreview(true)}
+      >
+        <ArrowUpRight size={16} />
+        <span>Private preview</span>
+      </button>
+      <button
+        role={compact ? 'menuitem' : undefined}
+        className="icon-button"
+        aria-label="Undo"
+        disabled={!history.past.length}
+        onClick={undo}
+      >
+        <Undo2 size={17} />
+        {compact && <span>Undo</span>}
+      </button>
+      <button
+        role={compact ? 'menuitem' : undefined}
+        className="icon-button"
+        aria-label="Redo"
+        disabled={!history.future.length}
+        onClick={redo}
+      >
+        <Redo2 size={17} />
+        {compact && <span>Redo</span>}
+      </button>
+      {account && cloudAvailable && !p.cloud ? (
+        <button
+          role={compact ? 'menuitem' : undefined}
+          className="button outline small sync-button"
+          aria-label="Enable cloud saving"
+          disabled={working}
+          onClick={() => void run(sync)}
+        >
+          <Cloud size={15} />
+          <span>{'Enable cloud saving'}</span>
+        </button>
+      ) : (
+        !compact && (
+          <span className="local-pill">
+            <HardDrive size={13} />{' '}
+            {p.cloud ? 'Cloud linked' : type === 'showcase' ? 'Local only' : 'Local project'}
+          </span>
+        )
+      )}
+      <button
+        role={compact ? 'menuitem' : undefined}
+        className="button outline small backup-button"
+        aria-label="Download Project Backup"
+        disabled={working}
+        onClick={() =>
+          void run(async () => {
+            const snapshot = await storage.saveProject(latest.current);
+            await safeExport(snapshot, true);
+          })
+        }
+      >
+        Project Backup
+      </button>
+    </>
+  );
   return (
     <PaletteContext.Provider value={projectColors(p.config)}>
       <main
+        ref={root}
         id="editor-main"
+        data-compact={compact}
         tabIndex={-1}
         data-category={category}
         data-workspace={leftTab}
-        data-control-panel={
-          purposePanel || ['overview', 'sections', 'assets', 'code'].includes(category)
-            ? 'left'
-            : 'right'
-        }
+        data-control-panel={leftControls ? 'left' : 'right'}
         className={`studio ${fullscreen ? 'fullscreen' : ''} mobile-${mobileTab}`}
       >
         <header className="studio-header">
           <button
             className="button outline small studio-dashboard"
             aria-label="Dashboard"
+            title="Open Dashboard"
             onClick={() =>
               void run(async () => {
                 await storage.saveProject(latest.current);
@@ -882,7 +995,8 @@ export default function Editor({
               })
             }
           >
-            <Layers size={16} /> Dashboard
+            {compact ? <ArrowLeft size={21} /> : <Layers size={16} />}
+            <span>Dashboard</span>
           </button>
           <div className="project-title">
             <input
@@ -905,98 +1019,89 @@ export default function Editor({
               {typeLabels[type]}
               {type === 'showcase' ? ' · Local only' : ''}
             </span>
-            <SaveStatus id={p.id} local={saveStatus} account={account} />
+            <SaveStatus id={p.id} local={saveStatus} account={account} compact={compact} />
           </div>
-          <div className="studio-actions">
-            {type !== 'scratch' && (
+          {compact ? (
+            <div className="compact-project-actions">
               <button
-                className="tiny-button expand-builder"
-                onClick={() => {
-                  if (
-                    confirm(
-                      'Expand to From Scratch? All content, assets, design settings and custom code are kept. The page layout may differ. Existing cloud links continue syncing; local projects need a separate cloud opt-in. No cloud copy is deleted.',
-                    )
-                  ) {
-                    edit((project) => Object.assign(project, expandToScratch(project)));
-                    setCategory('components');
-                    setSelected('');
-                    setMobileTab('controls');
-                  }
-                }}
-              >
-                Expand builder
-              </button>
-            )}
-
-            <button
-              className="button outline small private-preview-button"
-              aria-label="Open private preview"
-              disabled={working}
-              onClick={() => setShowPrivatePreview(true)}
-            >
-              <ArrowUpRight size={16} />
-              <span>Private preview</span>
-            </button>
-            <button
-              className="icon-button"
-              aria-label="Undo"
-              disabled={!history.past.length}
-              onClick={undo}
-            >
-              <Undo2 size={17} />
-            </button>
-            <button
-              className="icon-button"
-              aria-label="Redo"
-              disabled={!history.future.length}
-              onClick={redo}
-            >
-              <Redo2 size={17} />
-            </button>
-            {account && cloudAvailable && !p.cloud ? (
-              <button
-                className="button outline small sync-button"
+                className="button dark small studio-export"
+                aria-label="Export Website"
+                title="Export Website"
                 disabled={working}
-                onClick={() => void run(sync)}
+                onClick={() =>
+                  void run(async () => {
+                    projectSchema.parse(latest.current);
+                    const snapshot = await storage.saveProject(latest.current);
+                    await safeExport(snapshot);
+                  })
+                }
               >
-                <Cloud size={15} />
-                <span>{'Enable cloud saving'}</span>
+                <Download size={16} />
+                <span>Export Website</span>
               </button>
-            ) : (
-              <span className="local-pill">
-                <HardDrive size={13} />{' '}
-                {p.cloud ? 'Cloud linked' : type === 'showcase' ? 'Local only' : 'Local project'}
-              </span>
-            )}
-            <button
-              className="button outline small backup-button"
-              aria-label="Download Project Backup"
-              disabled={working}
-              onClick={() =>
-                void run(async () => {
-                  const snapshot = await storage.saveProject(latest.current);
-                  await safeExport(snapshot, true);
-                })
-              }
-            >
-              Project Backup
-            </button>
-            <button
-              className="button dark small"
-              disabled={working}
-              onClick={() =>
-                void run(async () => {
-                  projectSchema.parse(latest.current);
-                  const snapshot = await storage.saveProject(latest.current);
-                  await safeExport(snapshot);
-                })
-              }
-            >
-              <Download size={16} />
-              <span>Export Website</span>
-            </button>
-          </div>
+              <ActionMenu
+                label="Project actions"
+                trigger={<MoreHorizontal size={21} />}
+                className="project-actions-menu"
+              >
+                {secondaryActions}
+                <button role="menuitem" onClick={() => setShowInformation(true)}>
+                  <Info size={17} />
+                  Project information
+                </button>
+                <button role="menuitem" onClick={() => onNavigate('/')}>
+                  <Home size={17} />
+                  Home
+                </button>
+                <button role="menuitem" onClick={() => onNavigate('/docs')}>
+                  <BookOpen size={17} />
+                  Documentation
+                </button>
+                <button
+                  role="menuitem"
+                  onClick={() => onNavigate(account ? '/account' : '/signin')}
+                >
+                  <UserRound size={17} />
+                  {account ? 'Account Settings' : 'Sign In'}
+                </button>
+                {account && (
+                  <button role="menuitem" onClick={onLogout}>
+                    <LogOut size={17} />
+                    Log Out
+                  </button>
+                )}
+              </ActionMenu>
+            </div>
+          ) : (
+            <div className="studio-actions">
+              {secondaryActions}
+              <button
+                className="button dark small studio-export"
+                aria-label="Export Website"
+                title="Export Website"
+                disabled={working}
+                onClick={() =>
+                  void run(async () => {
+                    projectSchema.parse(latest.current);
+                    const snapshot = await storage.saveProject(latest.current);
+                    await safeExport(snapshot);
+                  })
+                }
+              >
+                <Download size={16} />
+                <span>Export Website</span>
+              </button>
+            </div>
+          )}
         </header>
+        {showInformation && (
+          <ProjectInformation
+            project={p}
+            account={account}
+            local={saveStatus}
+            close={() => setShowInformation(false)}
+          />
+        )}
         {showPrivatePreview && (
           <PrivatePreviewDialog
             projectId={p.id}
@@ -1005,7 +1110,11 @@ export default function Editor({
             close={() => setShowPrivatePreview(false)}
           />
         )}
-        <nav className="category-navigation" aria-label="Editor categories">
+        <nav
+          className="category-navigation"
+          aria-label="Editor categories"
+          hidden={fullscreen || (compact && mobileTab !== 'categories')}
+        >
           <input
             aria-label="Search settings"
             placeholder="Search settings…"
@@ -1134,7 +1243,10 @@ export default function Editor({
             ))}
           </div>
         </nav>
-        <aside className="studio-left">
+        <aside
+          className="studio-left"
+          hidden={fullscreen || !leftControls || (compact && mobileTab !== 'controls')}
+        >
           <button className="category-back" onClick={() => setMobileTab('categories')}>
             ← All categories
           </button>
@@ -1535,6 +1647,8 @@ export default function Editor({
           )}
         </aside>
         <PreviewWorkspace
+          compact={compact}
+          hidden={compact && !fullscreen && mobileTab !== 'preview'}
           project={p}
           pageId={activePageId}
           onPage={(id) => {
@@ -1561,7 +1675,10 @@ export default function Editor({
             </button>
           </div>
         )}
-        <aside className="studio-right">
+        <aside
+          className="studio-right"
+          hidden={fullscreen || leftControls || (compact && mobileTab !== 'controls')}
+        >
           <button className="category-back" onClick={() => setMobileTab('categories')}>
             ← All categories
           </button>
@@ -2702,9 +2819,15 @@ export default function Editor({
             )}
           </div>
         </aside>
-        <div className="mobile-studio-tabs" role="group" aria-label="Editor view">
+        <div
+          className="mobile-studio-tabs"
+          role="group"
+          aria-label="Editor view"
+          hidden={!compact || fullscreen}
+        >
           <button
             className={mobileTab === 'preview' ? 'active' : ''}
+            aria-pressed={mobileTab === 'preview'}
             onClick={() => setMobileTab('preview')}
           >
             <Eye size={17} />
@@ -2712,6 +2835,7 @@ export default function Editor({
           </button>
           <button
             className={mobileTab === 'categories' ? 'active' : ''}
+            aria-pressed={mobileTab === 'categories'}
             onClick={() => setMobileTab('categories')}
           >
             <List size={17} />
@@ -2719,6 +2843,7 @@ export default function Editor({
           </button>
           <button
             className={mobileTab === 'controls' ? 'active' : ''}
+            aria-pressed={mobileTab === 'controls'}
             onClick={() => setMobileTab('controls')}
           >
             <Palette size={17} />

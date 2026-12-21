@@ -16,9 +16,15 @@ export async function selectCategory(page: Page, requested: string) {
 export async function createGuest(page: Page, url = '/') {
   const destination = url === '/' ? '/signin' : new URL('/signin', url).toString();
   await page.goto(destination);
-  await page.locator('.signin-options,.dashboard').first().waitFor();
-  if (await page.locator('.signin-options').isVisible())
-    await page.getByRole('button', { name: 'Continue as Guest', exact: true }).click();
+  // A remembered guest can briefly see the sign-in options before the route
+  // effect redirects. Do not chase a button that is about to be removed.
+  const remembered = await page.evaluate(() => localStorage.getItem('openfolio-guest') === 'true');
+  if (remembered) await page.locator('.dashboard').waitFor();
+  else {
+    await page.locator('.signin-options,.dashboard').first().waitFor();
+    if (await page.locator('.signin-options').isVisible())
+      await page.getByRole('button', { name: 'Continue as Guest', exact: true }).click();
+  }
   await page.getByRole('button', { name: 'Create a website', exact: true }).first().click();
   await page
     .getByRole('dialog')

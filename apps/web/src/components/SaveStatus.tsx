@@ -16,10 +16,14 @@ export function SaveStatus({
   id,
   local = 'Saved locally',
   account,
+  compact = false,
+  expanded = false,
 }: {
   id: string;
   local?: string;
   account?: Account;
+  compact?: boolean;
+  expanded?: boolean;
 }) {
   const [state, setState] = useState<{
     project?: LocalProject;
@@ -91,8 +95,16 @@ export function SaveStatus({
                   : job
                     ? 'Saving to cloud…'
                     : 'Saved to cloud';
+  if (compact)
+    return (
+      <span className="compact-save-status" role="status" title={`${local} · ${cloud}`}>
+        <span className="live-dot" />
+        {local === 'Saved locally' ? (project?.cloud ? cloud : 'Saved locally') : local}
+        {state.missing ? ' · Missing files' : ''}
+      </span>
+    );
   return (
-    <details className="save-status">
+    <details className={`save-status ${expanded ? 'expanded' : ''}`} open={expanded || undefined}>
       <summary>
         <span className="live-dot" />
         <span>{local}</span>

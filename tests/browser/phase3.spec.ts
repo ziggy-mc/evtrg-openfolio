@@ -284,6 +284,8 @@ test('mobile navigation, search, metadata, dialogs and numeric dimensions remain
   await workspace(page, 'Metadata & embeds').click();
   await page.getByLabel('Website title', { exact: true }).fill('Mobile metadata');
   await page.getByRole('button', { name: 'Preview', exact: true }).last().click();
+  if (await page.getByLabel('Preview settings', { exact: true }).isVisible())
+    await page.getByLabel('Preview settings', { exact: true }).click();
   await page.getByLabel('Custom preview width').fill('390');
   await page.getByLabel('Custom preview width').press('Enter');
   await page.getByLabel('Custom preview height').fill('1200');
