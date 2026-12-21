@@ -279,7 +279,7 @@ export function newProject(title = 'Untitled space', preset = 'minimal'): Projec
       },
       footer: {
         visible: true,
-        text: `Made with ${branding.name}`,
+        text: `Made with Eventriggers' ${branding.name}`,
         url: '',
         color: dark ? '#a7afc4' : '#526c5e',
         size: 11,
