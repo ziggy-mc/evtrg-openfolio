@@ -20,6 +20,10 @@ export async function createGuest(page: Page, url = '/') {
   if (await page.locator('.signin-options').isVisible())
     await page.getByRole('button', { name: 'Continue as Guest', exact: true }).click();
   await page.getByRole('button', { name: 'Create a website', exact: true }).first().click();
+  await page
+    .getByRole('dialog')
+    .getByRole('button', { name: 'Create project', exact: true })
+    .click();
   await selectCategory(page, 'Profile');
 }
 export async function reveal(locator: Locator) {

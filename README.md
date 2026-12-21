@@ -44,6 +44,22 @@ The built application and API are served together on port **3001**. In developme
 - Optional Discord `identify` authentication, expiring MongoDB sessions, explicit cloud consent, cross-device retrieval, optimistic revisions, local conflict copies, hybrid asset synchronization and missing-file placeholders.
 - Atomic per-account cloud quotas, private filesystem assets, normal and extended retention, stale-client generation protection, account deletion, and a resumable cleanup worker.
 
+## Choose what to build
+
+**Create a website** opens an explicit creation dialog with a project name and three starting points:
+
+| Type         | Editing experience                                                                                                     | Storage                 |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------- | ----------------------- |
+| Portfolio    | Personal profile, social links, skills, experience, projects, galleries, music, and personal effects                   | Local or optional cloud |
+| Showcase     | Heroes, features, products, galleries, about/team/FAQ/testimonials/contact, shared navigation/footer, and static pages | **Local only**          |
+| From Scratch | A genuinely blank page with the combined component library and multi-page tools                                        | Local or optional cloud |
+
+Showcase displays a storage disclaimer, and cloud writes are blocked in both the UI and API. Its customization, backup, import, export, and deployment tools remain available. Existing cloud copies are preserved. Documentation actions open onboarding or the dashboard and never create projects automatically.
+
+All types export readable vanilla HTML/CSS/JavaScript. Multi-page sites contain real HTML files and work independently on ordinary static hosts, Vercel, Render, Node/PM2, and Docker. Shared navigation/footer and page-specific metadata stay editable. Existing version-1 projects/backups remain supported as Portfolio; new typed projects use version 2 so older editors cannot silently strip their pages.
+
+See [purpose-specific builders, architecture, and verification](docs/PURPOSE_BUILDERS.md).
+
 ## Navigation and everyday editing
 
 Start Building offers **Stay Local** and **Bring It Along**, with the same creative tools. Returning guests see Dashboard and direct Discord Sign In; signed-in users get an avatar menu for Account Settings and Log Out. The guest choice is a local browser preference. Navigation saves the active local draft before leaving the editor.
@@ -124,7 +140,7 @@ Website settings control the entrance screen and save information. Metadata & em
 
 Backgrounds support Cover (default), Contain, and Stretch, with Fixed or Scroll behavior. Preview and export share the same renderer. Optional links, YouTube/Spotify embeds, and dependencies deliberately added in custom code still need their services.
 
-Imports validate schema versions, paths, duplicate entries, file signatures, and compressed/decompressed limits: 128 MiB aggregate, 100 MiB per file, 500 entries, and 16 MiB for project.json. Keep backups within these limits for reimport. Schema version 1 remains supported.
+Imports validate schema versions, paths, duplicate entries, file signatures, and compressed/decompressed limits: 128 MiB aggregate, 100 MiB per file, 500 entries, and 16 MiB for project.json. Keep backups within these limits for reimport. Schema version 1 remains supported. New typed projects and multi-page backups use project schema version 2 and require this updated builder; the ZIP backup format remains compatible with existing imports.
 
 ## Deployment and operations
 

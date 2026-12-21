@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { branding } from './branding.js';
 import { cssColor, buttonStyleSchema, animationKinds } from './customization.js';
+import { componentKinds } from './components.js';
 import { applyTemplate } from './templates.js';
 export const idSchema = z.string().uuid();
 const color = cssColor;
@@ -9,7 +10,8 @@ const url = z
   .string()
   .max(2048)
   .refine(
-    (v) => !v || /^(https?:\/\/|mailto:|tel:|#)/i.test(v),
+    (v) =>
+      !v || /^(https?:\/\/|mailto:|tel:|#|[a-z][a-z0-9-]*\.html(?:#[a-zA-Z0-9_-]+)?$)/i.test(v),
     'Use an https, http, mailto, tel or anchor URL',
   );
 export const assetSchema = z.object({
@@ -26,7 +28,15 @@ export const assetSchema = z.object({
     .nonnegative()
     .max(100 * 1024 * 1024),
 });
+export const projectTypes = ['portfolio', 'showcase', 'scratch'] as const;
+export const projectTypeSchema = z.enum(projectTypes);
+export const linkSchema = z.object({ label: z.string().max(160), url: url.default('') });
 export const itemSchema = z.object({
+  pageId: idSchema.optional(),
+  sectionId: idSchema.optional(),
+  role: z.string().max(160).optional(),
+  tags: z.string().max(500).optional(),
+  links: z.array(linkSchema).max(12).optional(),
   style: buttonStyleSchema.optional(),
   id: idSchema,
   label: z.string().max(160),
@@ -38,20 +48,20 @@ export const itemSchema = z.object({
 export const sectionSchema = z.object({
   style: buttonStyleSchema.optional(),
   id: idSchema,
-  type: z.enum([
-    'text',
-    'image',
-    'divider',
-    'button',
-    'links',
-    'gallery',
-    'portfolio',
-    'skills',
-    'contact',
-    'embed',
-    'card',
-    'audio',
-  ]),
+  type: z.enum(componentKinds),
+  options: z
+    .object({
+      loop: z.boolean().optional(),
+      volume: z.number().min(0).max(1).optional(),
+      columns: z.number().int().min(1).max(6).optional(),
+      align: z.enum(['left', 'center', 'right']).optional(),
+      layout: z.enum(['centered', 'split', 'image-left']).optional(),
+      aspect: z.enum(['auto', 'square', 'landscape', 'portrait']).optional(),
+      enlarge: z.boolean().optional(),
+      backgroundAsset: idSchema.optional(),
+      padding: z.number().min(0).max(160).optional(),
+    })
+    .optional(),
   title: z.string().max(160).default(''),
   body: text.default(''),
   url: url.default(''),
@@ -59,7 +69,49 @@ export const sectionSchema = z.object({
   items: z.array(itemSchema).max(5000).default([]),
   visible: z.boolean().default(true),
 });
+export const metadataSchema = z.object({
+  title: z.string().max(200).optional(),
+  description: z.string().max(1000).optional(),
+  image: idSchema.optional(),
+  themeColor: color.optional(),
+  publicUrl: z
+    .string()
+    .max(2000)
+    .refine((v) => !v || /^https?:\/\//i.test(v), 'Use a public http or https URL')
+    .optional(),
+  card: z.enum(['summary', 'summary_large_image']).optional(),
+  faviconMode: z.enum(['avatar', 'custom', 'none']).optional(),
+  favicon: idSchema.optional(),
+});
+export const pageSchema = z.object({
+  id: idSchema,
+  name: z.string().trim().min(1).max(100),
+  slug: z.string().regex(/^[a-z][a-z0-9-]{0,59}$/),
+  sections: z.array(sectionSchema).max(2000),
+  metadata: metadataSchema.optional(),
+});
+export const navigationSchema = z.object({
+  name: z.string().max(160),
+  logo: idSchema.optional(),
+  sticky: z.boolean(),
+  background: color,
+  opacity: z.number().min(0).max(1),
+  links: z.array(itemSchema).max(100),
+});
+export const siteFooterSchema = z.object({
+  name: z.string().max(160),
+  copyright: z.string().max(240),
+  contact: z.string().max(1000),
+  columns: z
+    .array(z.object({ title: z.string().max(100), links: z.array(itemSchema).max(100) }))
+    .max(6),
+  social: z.array(itemSchema).max(30),
+});
 export const configSchema = z.object({
+  projectType: projectTypeSchema.optional(),
+  pages: z.array(pageSchema).min(1).max(30).optional(),
+  navigation: navigationSchema.optional(),
+  siteFooter: siteFooterSchema.optional(),
   profile: z.object({
     name: z.string().max(100),
     bio: text,
@@ -71,6 +123,9 @@ export const configSchema = z.object({
     avatarY: z.number().min(0).max(100).optional(),
     avatarZoom: z.number().min(1).max(3).optional(),
     avatarAlign: z.enum(['left', 'center', 'right']).optional(),
+    avatarGlow: z.number().min(0).max(60).optional(),
+    avatarBorderWidth: z.number().min(0).max(12).optional(),
+    avatarBorderColor: color.optional(),
     avatarSize: z.number().min(40).max(220),
     shape: z.enum(['circle', 'rounded', 'square']),
     badges: z.string().max(180),
@@ -162,22 +217,7 @@ export const configSchema = z.object({
   }),
   entrance: z.object({ enabled: z.boolean(), text: z.string().max(160) }),
   sections: z.array(sectionSchema).max(2000),
-  metadata: z
-    .object({
-      title: z.string().max(200).optional(),
-      description: z.string().max(1000).optional(),
-      image: idSchema.optional(),
-      themeColor: color.optional(),
-      publicUrl: z
-        .string()
-        .max(2000)
-        .refine((v) => !v || /^https?:\/\//i.test(v), 'Use a public http or https URL')
-        .optional(),
-      card: z.enum(['summary', 'summary_large_image']).optional(),
-      faviconMode: z.enum(['avatar', 'custom', 'none']).optional(),
-      favicon: idSchema.optional(),
-    })
-    .optional(),
+  metadata: metadataSchema.optional(),
   code: z.object({
     html: z.string().max(200000),
     css: z.string().max(200000),
@@ -185,16 +225,35 @@ export const configSchema = z.object({
   }),
 });
 export const projectSchema = z.object({
-  schemaVersion: z.literal(1),
+  schemaVersion: z.union([z.literal(1), z.literal(2)]),
   id: idSchema,
   title: z.string().min(1).max(100),
   createdAt: z.string().datetime(),
   updatedAt: z.string().datetime(),
-  config: configSchema,
+  config: configSchema.superRefine((config, ctx) => {
+    if (!config.pages) return;
+    const pages = config.pages;
+    if (
+      new Set(pages.map((p) => p.id)).size !== pages.length ||
+      new Set(pages.map((p) => p.slug)).size !== pages.length ||
+      pages.filter((p) => p.slug === 'index').length !== 1
+    )
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Pages need unique identifiers and filenames, with exactly one index page.',
+      });
+    if (pages.reduce((n, p) => n + p.sections.length, config.sections.length) > 2000)
+      ctx.addIssue({
+        code: 'custom',
+        message: 'A project supports at most 2000 components across all pages.',
+      });
+  }),
   assets: z.array(assetSchema).max(3000),
   deletedAssetIds: z.array(idSchema).max(10000).optional(),
 });
 export type Project = z.infer<typeof projectSchema>;
+export type ProjectType = z.infer<typeof projectTypeSchema>;
+export type SitePage = z.infer<typeof pageSchema>;
 export type Config = z.infer<typeof configSchema>;
 export type Section = z.infer<typeof sectionSchema>;
 export type AssetMeta = z.infer<typeof assetSchema>;
@@ -279,8 +338,8 @@ export function newProject(title = 'Untitled space', preset = 'minimal'): Projec
       },
       footer: {
         visible: true,
-        text: `Made with Eventriggers' ${branding.name}`,
-        url: '',
+        text: `Made with Even Trigger's ${branding.name}`,
+        url: branding.url,
         color: dark ? '#a7afc4' : '#526c5e',
         size: 11,
       },
@@ -326,11 +385,14 @@ export function newProject(title = 'Untitled space', preset = 'minimal'): Projec
   return applyTemplate(project, preset);
 }
 export function migrateProject(input: unknown): Project {
-  // Future versions add explicit transformations here; never guess at unknown schemas.
+  // Version 1 remains unchanged; version 2 protects typed/page projects from older editors.
+  // Missing projectType means Portfolio; no existing content is rewritten.
   return projectSchema.parse(input);
 }
 export function safeUrl(value: string): string {
-  return /^(https?:\/\/|mailto:|tel:|#)/i.test(value) ? value : '#';
+  return /^(https?:\/\/|mailto:|tel:|#|[a-z][a-z0-9-]*\.html(?:#[a-zA-Z0-9_-]+)?$)/i.test(value)
+    ? value
+    : '#';
 }
 export function assetPath(asset: AssetMeta): string {
   const ext =

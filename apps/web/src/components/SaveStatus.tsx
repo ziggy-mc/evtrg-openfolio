@@ -1,3 +1,4 @@
+import { supportsCloud } from '../../../../packages/shared/src/projects';
 import type { Account } from '../cloud';
 import { flushProject } from '../flush';
 import { useEffect, useState } from 'react';
@@ -68,25 +69,28 @@ export function SaveStatus({
     };
   }, [id, account]);
   const { project, job } = state;
-  const cloud = !project?.cloud
-    ? 'Local project'
-    : !online
-      ? job || local !== 'Saved locally'
-        ? 'Offline · cloud changes waiting'
-        : 'Offline · last cloud save confirmed'
-      : !account || project.cloud.generation !== account.generation
-        ? 'Cloud account unavailable · local copy safe'
-        : local !== 'Saved locally'
-          ? 'Changes waiting for local save'
-          : job?.status === 'conflict'
-            ? 'Cloud conflict · local work safe'
-            : job?.status === 'blocked'
-              ? 'Cloud save failed'
-              : job?.status === 'retry'
-                ? 'Cloud retry scheduled'
-                : job
-                  ? 'Saving to cloud…'
-                  : 'Saved to cloud';
+  const allowed = !project || supportsCloud(project);
+  const cloud = !allowed
+    ? 'Local-only · Showcase'
+    : !project?.cloud
+      ? 'Local project'
+      : !online
+        ? job || local !== 'Saved locally'
+          ? 'Offline · cloud changes waiting'
+          : 'Offline · last cloud save confirmed'
+        : !account || project.cloud.generation !== account.generation
+          ? 'Cloud account unavailable · local copy safe'
+          : local !== 'Saved locally'
+            ? 'Changes waiting for local save'
+            : job?.status === 'conflict'
+              ? 'Cloud conflict · local work safe'
+              : job?.status === 'blocked'
+                ? 'Cloud save failed'
+                : job?.status === 'retry'
+                  ? 'Cloud retry scheduled'
+                  : job
+                    ? 'Saving to cloud…'
+                    : 'Saved to cloud';
   return (
     <details className="save-status">
       <summary>
@@ -108,7 +112,7 @@ export function SaveStatus({
           {state.localFiles} local files · {state.missing} missing files
           {job ? ' · Changes pending' : ''}
         </p>
-        {account && (
+        {account && allowed && (
           <p>
             Cloud files: {(account.usedBytes / 1048576).toFixed(1)} /{' '}
             {(account.limits.assetBytes / 1048576).toFixed(1)} MiB · {account.projects.length}/
@@ -129,7 +133,7 @@ export function SaveStatus({
             Keep this project local
           </button>
         )}
-        {job && job.status !== 'syncing' && (
+        {allowed && job && job.status !== 'syncing' && (
           <button className="button small outline" onClick={() => void retrySync(id)}>
             Retry cloud save
           </button>

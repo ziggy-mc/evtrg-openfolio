@@ -80,7 +80,7 @@ describe('portable renderer and validated schema', () => {
       });
     expect(() => projectSchema.parse(p)).not.toThrow();
     expect(renderProject(p, {}).html).toContain('audio');
-    expect(() => migrateProject({ ...p, schemaVersion: 2 })).toThrow();
+    expect(() => migrateProject({ ...p, schemaVersion: 99 })).toThrow();
   });
   it('includes a dependency-free server with path and range guards', () => {
     expect(staticServer).toContain("from 'node:http'");

@@ -26,6 +26,8 @@ const presets = [
 ];
 export function PreviewWorkspace({
   project,
+  pageId,
+  onPage,
   urls,
   frameRef,
   onSelect,
@@ -34,6 +36,8 @@ export function PreviewWorkspace({
   onFullscreen,
 }: {
   project: LocalProject;
+  pageId?: string;
+  onPage?: (id: string) => void;
   urls: Record<string, string>;
   frameRef: RefObject<HTMLIFrameElement | null>;
   onSelect: (id: string) => void;
@@ -52,8 +56,8 @@ export function PreviewWorkspace({
     codeKey = useRef(JSON.stringify(project.config.code));
   const nonce = document.querySelector<HTMLMetaElement>('meta[name=preview-nonce]')?.content;
   const render = useMemo(
-    () => renderProject(project, urls, true, nonce, { channel, selected, editing }),
-    [project, urls, nonce, channel, selected, editing],
+    () => renderProject(project, urls, true, nonce, { channel, selected, editing }, pageId),
+    [project, urls, nonce, channel, selected, editing, pageId],
   );
   const latest = useRef(render);
   latest.current = render;
@@ -89,6 +93,12 @@ export function PreviewWorkspace({
         event.data?.channel !== channel
       )
         return;
+      if (event.data.type === 'openfolio-preview-page') {
+        const page = project.config.pages?.find(
+          (p) => p.id === event.data.pageId || `${p.slug}.html` === event.data.filename,
+        );
+        if (page) onPage?.(page.id);
+      }
       if (event.data.type === 'preview-ready') {
         ready.current = true;
         send({
@@ -109,7 +119,7 @@ export function PreviewWorkspace({
     };
     window.addEventListener('message', listener);
     return () => window.removeEventListener('message', listener);
-  }, [channel, onSelect, editing, selected]);
+  }, [channel, onSelect, editing, selected, onPage, project.config.pages]);
   useEffect(() => {
     const source = JSON.stringify(project.config.code);
     if (source !== codeKey.current) {
@@ -139,6 +149,22 @@ export function PreviewWorkspace({
   return (
     <section className="preview-area">
       <div className="preview-toolbar">
+        {project.config.pages && (
+          <label className="preview-page-select">
+            Preview page
+            <select
+              aria-label="Preview page"
+              value={pageId || project.config.pages.find((p) => p.slug === 'index')?.id}
+              onChange={(e) => onPage?.(e.target.value)}
+            >
+              {project.config.pages.map((p) => (
+                <option value={p.id} key={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <div className="segmented preview-mode">
           <button
             className={editing ? 'active' : ''}

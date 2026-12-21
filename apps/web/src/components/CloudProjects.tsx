@@ -1,3 +1,4 @@
+import { supportsCloud } from '../../../../packages/shared/src/projects';
 import type { LocalProject } from '../../../../packages/shared/src/schema';
 import { api, pullProject, CloudError, type Account } from '../cloud';
 import { cloneProject, getProject, saveProject, detachCloud } from '../storage';
@@ -95,7 +96,7 @@ export function CloudProjects({
                   void run(async () => {
                     const local = await latest(p.id);
                     const copy = await cloneProject(local);
-                    if (account.projects.length < account.limits.projects)
+                    if (supportsCloud(copy) && account.projects.length < account.limits.projects)
                       await saveProject({
                         ...copy,
                         cloud: { revision: 0, hash: '', generation: account.generation },

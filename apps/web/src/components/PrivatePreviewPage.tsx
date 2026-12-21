@@ -1,9 +1,37 @@
-import { useEffect, useState } from 'react';
+import type { SitePage } from '../../../../packages/shared/src/schema';
+import { useEffect, useState, useRef } from 'react';
 import { api } from '../cloud';
 import { getProject, preference, loadPreviewAssets, type PreviewAssetCache } from '../storage';
 import { previewGrantKey, type PreviewGrant } from '../private-preview';
 import { renderProject } from '../../../../packages/shared/src/render';
 export default function PrivatePreviewPage({ id }: { id: string }) {
+  const frame = useRef<HTMLIFrameElement>(null);
+  const [anchor, setAnchor] = useState('');
+  const [pageId, setPageId] = useState<string>();
+  const [pages, setPages] = useState<SitePage[]>([]);
+  useEffect(() => {
+    const navigate = (event: MessageEvent) => {
+      if (
+        event.source !== frame.current?.contentWindow ||
+        event.origin !== 'null' ||
+        event.data?.type !== 'openfolio-preview-page'
+      )
+        return;
+      const page = pages.find(
+        (p) => p.id === event.data.pageId || `${p.slug}.html` === event.data.filename,
+      );
+      if (page) {
+        setPageId(page.id);
+        setAnchor(
+          typeof event.data.anchor === 'string' && event.data.anchor.length < 100
+            ? event.data.anchor
+            : '',
+        );
+      }
+    };
+    window.addEventListener('message', navigate);
+    return () => window.removeEventListener('message', navigate);
+  }, [pages]);
   const [html, setHtml] = useState(''),
     [error, setError] = useState(''),
     [unreadableMedia, setUnreadableMedia] = useState<string[]>([]);
@@ -55,9 +83,10 @@ export default function PrivatePreviewPage({ id }: { id: string }) {
           cache: mediaCache,
         });
         const nonce = document.querySelector<HTMLMetaElement>('meta[name=preview-nonce]')?.content;
-        const result = renderProject(project, media.urls, true, nonce);
+        const result = renderProject(project, media.urls, true, nonce, undefined, pageId, anchor);
         if (active && request === version) {
           setHtml(result.html);
+          setPages(project.config.pages || []);
           setError('');
           setUnreadableMedia(media.unreadable.map((meta) => meta.name));
           document.title = `${project.title} — Private preview`;
@@ -131,13 +160,29 @@ export default function PrivatePreviewPage({ id }: { id: string }) {
       window.removeEventListener('project-storage', changed);
       document.removeEventListener('visibilitychange', visibility);
     };
-  }, [id]);
+  }, [id, pageId, anchor]);
   return (
     <main className="private-preview-page">
       <nav aria-label="Private preview navigation">
         <a className="button outline small" href="/dashboard">
           Dashboard
         </a>
+        {pages.length > 0 && (
+          <label>
+            Page{' '}
+            <select
+              aria-label="Private preview page"
+              value={pageId || pages.find((p) => p.slug === 'index')?.id}
+              onChange={(e) => setPageId(e.target.value)}
+            >
+              {pages.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <span>Private preview · this account & browser only</span>
         <button className="button outline small" onClick={() => location.reload()}>
           Refresh preview
@@ -150,6 +195,7 @@ export default function PrivatePreviewPage({ id }: { id: string }) {
       )}
       {html ? (
         <iframe
+          ref={frame}
           title="Your private website preview"
           sandbox="allow-scripts"
           referrerPolicy="no-referrer"

@@ -147,7 +147,7 @@ it('preserves original media and remaps known advanced-source asset references',
   p.config.code.css = `.custom{background-image:url('../assets/${p.assets[0].id}.png')}`;
   const files = unzipSync(zipSync(await createExportFiles(p)));
   expect(strFromU8(files['index.html'])).toContain('src="assets/asset-1.png" alt="custom"');
-  expect(strFromU8(files['css/style.css'])).toContain("url('../assets/asset-1.png')");
+  expect(strFromU8(files['css/style.css'])).toMatch(/url\(['"]\.\.\/assets\/asset-1\.png['"]\)/);
   expect(p.config.code.html).toContain(p.assets[0].id);
   expect(files['assets/asset-1.png']).toEqual(png);
 });

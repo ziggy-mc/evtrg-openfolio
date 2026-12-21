@@ -559,3 +559,69 @@ it('renews only the authorized Discord avatar reference and display name without
     provider.mockRestore();
   }
 });
+
+it('rejects forged Showcase project writes without changing or deleting existing cloud projects', async () => {
+  const { createTypedProject } = await import('../packages/shared/src/projects');
+  const legacy = newProject('Existing cloud');
+  expect((await put(legacy)).status).toBe(200);
+  const before = await store.accounts.findOne({ _id: account._id });
+  const showcase = createTypedProject('Local showcase', 'showcase');
+  expect((await put(showcase)).status).toBe(403);
+  const converted = { ...legacy, config: { ...legacy.config, projectType: 'showcase' as const } };
+  const blocked = await put(converted, 1);
+  expect(blocked.body.error.code).toBe('PROJECT_LOCAL_ONLY');
+  const after = await store.accounts.findOne({ _id: account._id });
+  expect(after!.projects).toEqual(before!.projects);
+  expect(after!.assets).toEqual(before!.assets);
+  expect((await request(app).get(`/api/projects/${legacy.id}`).set('Cookie', cookie)).status).toBe(
+    200,
+  );
+});
+it('preserves an existing Showcase cloud copy for retrieval but denies new asset bytes', async () => {
+  const { createTypedProject } = await import('../packages/shared/src/projects');
+  const p = createTypedProject('Previously saved', 'showcase');
+  await store.mutate(account._id, (a) => {
+    a.active = true;
+    a.projects.push({ document: p, revision: 1, hash: 'existing' });
+  });
+  const result = await upload(newId(), p.id);
+  expect(result.status).toBe(403);
+  expect(result.body.error.code).toBe('PROJECT_LOCAL_ONLY');
+  expect(
+    (await request(app).get(`/api/projects/${p.id}`).set('Cookie', cookie)).body.document,
+  ).toEqual(p);
+  expect((await store.accounts.findOne({ _id: account._id }))!.assets).toEqual([]);
+});
+it('synchronizes a multi-page From Scratch document without changing account limits', async () => {
+  const { createTypedProject } = await import('../packages/shared/src/projects');
+  const p = createTypedProject('Mixed site', 'scratch');
+  p.config.pages!.push({
+    id: newId(),
+    name: 'About',
+    slug: 'about',
+    sections: [],
+    metadata: { title: 'About me' },
+  });
+  const result = await put(p);
+  expect(result.status).toBe(200);
+  const saved = await request(app).get(`/api/projects/${p.id}`).set('Cookie', cookie);
+  expect(saved.body.document.config.pages).toEqual(p.config.pages);
+  const me = await request(app).get('/api/me').set('Cookie', cookie);
+  expect(me.body.limits.projects).toBe(3);
+  expect(me.body.retention.expiresAt).toBeGreaterThan(Date.now() + 6 * DAY);
+});
+
+it('prevents an older editor from silently stripping typed project pages', async () => {
+  const { createTypedProject } = await import('../packages/shared/src/projects');
+  const p = createTypedProject('Modern project', 'scratch');
+  p.config.pages!.push({ id: newId(), name: 'About', slug: 'about', sections: [] });
+  expect((await put(p)).status).toBe(200);
+  const old = structuredClone(p);
+  delete old.config.projectType;
+  delete old.config.pages;
+  const rejected = await put(old, 1);
+  expect(rejected.status).toBe(409);
+  expect(rejected.body.error.code).toBe('CLIENT_OUTDATED');
+  const saved = await request(app).get(`/api/projects/${p.id}`).set('Cookie', cookie);
+  expect(saved.body.document).toEqual(p);
+});

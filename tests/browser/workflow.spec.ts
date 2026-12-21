@@ -284,6 +284,10 @@ test('mobile panels and source remain isolated; backend outages do not block gue
   await page.getByRole('button', { name: 'Start Building', exact: true }).first().click();
   await page.getByRole('button', { name: 'Continue as Guest', exact: true }).click();
   await page.getByRole('button', { name: 'Create a website', exact: true }).first().click();
+  await page
+    .getByRole('dialog')
+    .getByRole('button', { name: 'Create project', exact: true })
+    .click();
   await category(page, 'Profile').click();
   await page.getByLabel('Display name', { exact: true }).fill('Mobile Maker');
   await category(page, 'Advanced code').click();
@@ -322,6 +326,10 @@ test('template previews are accurate and the light website stays separate from t
   await page.evaluate(() => scrollTo(0, 0));
   await page.screenshot({ path: 'work/phase2-templates-desktop.png', animations: 'disabled' });
   await page.getByRole('button', { name: /Quiet morning/ }).click();
+  await page
+    .getByRole('dialog')
+    .getByRole('button', { name: 'Create project', exact: true })
+    .click();
   await expect(page.getByLabel('Display name', { exact: true })).toBeVisible();
   await expect(page.locator('.studio')).toHaveCSS('background-color', 'rgb(9, 9, 11)');
   await expect(

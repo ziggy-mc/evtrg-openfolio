@@ -1,3 +1,4 @@
+import { pageFilename } from '../../../packages/shared/src/projects';
 import { exportFavicon } from './favicon';
 import { zip, Unzip, UnzipInflate, strToU8, strFromU8, type Zippable } from 'fflate';
 import {
@@ -124,13 +125,20 @@ export async function createExportFiles(
     paths.__favicon = favicon ? 'assets/favicon.png' : 'assets/favicon.svg';
     files[paths.__favicon] = favicon || strToU8(fallbackFaviconSvg(p));
   }
-  const { html, css, js } = renderProject(source, paths);
-  files['index.html'] = strToU8(html);
+  const { readableSource } = await import('./format-export');
+  const pageList = source.config.pages;
+  const rendered = renderProject(source, paths);
+  if (pageList)
+    for (const page of pageList) {
+      const output = renderProject(source, paths, false, undefined, undefined, page.id);
+      files[pageFilename(page)] = strToU8(await readableSource(output.html, 'html'));
+    }
+  else files['index.html'] = strToU8(await readableSource(rendered.html, 'html'));
   files['css/'] = new Uint8Array();
-  files['css/style.css'] = strToU8(css);
+  files['css/style.css'] = strToU8(await readableSource(rendered.css, 'css'));
   files['js/'] = new Uint8Array();
-  files['js/script.js'] = strToU8(js);
-  const target = deploymentTarget(options.target || 'none');
+  files['js/script.js'] = strToU8(await readableSource(rendered.js, 'babel'));
+  const target = deploymentTarget(options.target || 'none', pageList?.length || 1);
   // Git cannot store an empty directory. Provider build commands still need assets/.
   if (
     target.keepEmptyAssets &&

@@ -78,6 +78,8 @@ for (const cloud of [false, true])
           exact: true,
         })
         .click();
+      // Measure file recovery after the lazy editor has mounted, not during bundle startup.
+      await expect(target.locator('.studio')).toBeVisible();
       const frame = target.frameLocator('iframe[title="Your website live preview"]');
       await expect(frame.locator('.background img')).toHaveJSProperty('naturalWidth', 256, {
         timeout: 1500,

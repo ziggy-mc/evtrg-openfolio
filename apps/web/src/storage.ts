@@ -1,3 +1,4 @@
+import { supportsCloud } from '../../../packages/shared/src/projects';
 import { projectContent } from '../../../packages/shared/src/project-content';
 import { openDB, type DBSchema } from 'idb';
 import { applyAssetTombstones, removeAssetReferences } from '../../../packages/shared/src/assets';
@@ -59,6 +60,8 @@ export const saveProject = async (
   input: LocalProject,
   options: { remote?: boolean; expectedHash?: string | null; enableCloud?: boolean } = {},
 ) => {
+  if (options.enableCloud && !supportsCloud(input))
+    throw new Error('Showcase projects cannot enable cloud synchronization.');
   const hash = await fingerprint(new Blob([projectContent(input)]));
   const tx = (await db).transaction(['projects', 'outbox', 'assets'], 'readwrite');
   const old = await tx.objectStore('projects').get(input.id);
@@ -110,7 +113,8 @@ export const saveProject = async (
         .objectStore('assets')
         .put({ ...file, cloudHash: undefined, status: file.blob ? 'local' : 'missing' });
   }
-  if (next.cloud && hash !== next.cloud.contentHash) {
+  if (!supportsCloud(next)) await tx.objectStore('outbox').delete(input.id);
+  else if (next.cloud && hash !== next.cloud.contentHash) {
     const previous = await tx.objectStore('outbox').get(input.id);
     if (!previous || previous.hash !== hash)
       await tx.objectStore('outbox').put({
@@ -378,7 +382,7 @@ export async function deleteProjectAsset(project: LocalProject, id: string, remo
   next.localRevision = (old?.localRevision || 0) + (old?.localHash === next.localHash ? 0 : 1);
   await tx.objectStore('projects').put(next);
   await tx.objectStore('assets').delete(`${project.id}:${id}`);
-  if (next.cloud) {
+  if (next.cloud && supportsCloud(next)) {
     const previous = await tx.objectStore('outbox').get(project.id);
     await tx.objectStore('outbox').put({
       projectId: next.id,
@@ -476,7 +480,7 @@ export async function detachCloud(id: string) {
 export async function queueProject(id: string) {
   const tx = (await db).transaction(['projects', 'outbox'], 'readwrite');
   const p = await tx.objectStore('projects').get(id);
-  if (p?.cloud) {
+  if (p?.cloud && supportsCloud(p)) {
     const old = await tx.objectStore('outbox').get(id);
     await tx.objectStore('outbox').put({
       projectId: id,

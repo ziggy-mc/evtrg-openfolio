@@ -55,6 +55,15 @@ export default function SourceEditor({
           </button>
         ))}
       </div>
+      <p className="source-language-help">
+        {
+          {
+            html: 'HTML describes your content and structure. Add markup here to extend every page.',
+            css: 'CSS controls appearance: colors, spacing, typography and responsive layouts.',
+            js: 'JavaScript adds interactions, such as opening a menu or responding to a click.',
+          }[tab]
+        }
+      </p>
       <CodeMirror
         key={`${projectId}:${tab}`}
         theme="dark"
@@ -74,8 +83,9 @@ export default function SourceEditor({
         Reset {tab.toUpperCase()}
       </button>
       <p className="fine-print">
-        HTML is appended inside the profile card. CSS and JavaScript are appended to the generated
-        files. Syntax markers report parser errors; runtime errors appear beneath the preview.
+        HTML extends the page content (or profile card in Portfolio). CSS and JavaScript are
+        appended to the generated files. Syntax markers report parser errors; runtime errors appear
+        beneath the preview.
       </p>
     </div>
   );

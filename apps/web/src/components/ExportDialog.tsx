@@ -116,7 +116,10 @@ function Dialog({
         <ul>
           {(backup
             ? ['project.json', 'assets/', 'backup.json', 'README.md']
-            : exportContents(target)
+            : exportContents(
+                target,
+                project.config.pages?.map((p) => `${p.slug}.html`),
+              )
           ).map((name) => (
             <li key={name}>
               <code>{name}</code>

@@ -8,7 +8,13 @@ export function assetReferences(p: Project, id: string) {
   if (c.profile.banner === id) refs.push('Profile banner');
   if (c.background.assetId === id) refs.push('Background');
   if (c.typography.fontAsset === id) refs.push('Custom font');
-  for (const s of c.sections) {
+  if (c.navigation?.logo === id) refs.push('Website logo');
+  for (const page of c.pages || []) {
+    if (page.metadata?.image === id) refs.push(`${page.name} social image`);
+    if (page.metadata?.favicon === id) refs.push(`${page.name} favicon`);
+  }
+  for (const s of [...c.sections, ...(c.pages || []).flatMap((p) => p.sections)]) {
+    if (s.options?.backgroundAsset === id) refs.push(`${s.title || s.type} background`);
     if (s.assetId === id) refs.push(s.title || s.type);
     for (const i of s.items) if (i.assetId === id) refs.push(`${s.title || s.type}: ${i.label}`);
   }
@@ -26,7 +32,13 @@ export function removeAssetReferences<T extends Project>(project: T, id: string)
     c.background.type = 'solid';
   }
   if (c.typography.fontAsset === id) delete c.typography.fontAsset;
-  for (const s of c.sections) {
+  if (c.navigation?.logo === id) delete c.navigation.logo;
+  for (const page of c.pages || []) {
+    if (page.metadata?.image === id) delete page.metadata.image;
+    if (page.metadata?.favicon === id) delete page.metadata.favicon;
+  }
+  for (const s of [...c.sections, ...(c.pages || []).flatMap((p) => p.sections)]) {
+    if (s.options?.backgroundAsset === id) delete s.options.backgroundAsset;
     if (s.assetId === id) delete s.assetId;
     for (const i of s.items) if (i.assetId === id) delete i.assetId;
   }

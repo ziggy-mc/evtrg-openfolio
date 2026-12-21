@@ -1,3 +1,4 @@
+import { supportsCloud } from '../../../packages/shared/src/projects.js';
 import { projectContent } from '../../../packages/shared/src/project-content.js';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import cookieParser from 'cookie-parser';
@@ -408,6 +409,12 @@ export function createApp(config: AppConfig, store?: Store) {
         generation: z.string().uuid(),
       })
       .parse(req.body);
+    if (!supportsCloud(body.document))
+      throw new ApiError(
+        403,
+        'PROJECT_LOCAL_ONLY',
+        'Showcase projects are local-only. Export or back up this project instead. Existing cloud copies remain untouched.',
+      );
     if (body.document.id !== req.params.id)
       throw new ApiError(400, 'ID_MISMATCH', 'Project identifiers differ');
     const serialized = JSON.stringify(body.document);
@@ -431,6 +438,26 @@ export function createApp(config: AppConfig, store?: Store) {
         throw new ApiError(403, 'CONSENT', 'Review and accept the cloud retention policy first');
       const index = a.projects.findIndex((p) => p.document.id === body.document.id);
       const existing = a.projects[index];
+      if (
+        existing &&
+        ((existing.document.config.pages && !body.document.config.pages) ||
+          (existing.document.config.projectType && !body.document.config.projectType))
+      )
+        throw new ApiError(
+          409,
+          'CLIENT_OUTDATED',
+          'This editor did not preserve the project type or pages. Refresh the builder before saving. Your cloud copy is unchanged.',
+        );
+      if (
+        existing?.document.config.projectType &&
+        body.document.config.projectType !== existing.document.config.projectType &&
+        body.document.config.projectType !== 'scratch'
+      )
+        throw new ApiError(
+          409,
+          'PROJECT_TYPE_CHANGE',
+          'Expand to From Scratch to retain all existing components. This cloud copy is unchanged.',
+        );
       const receipt = body.mutationId && existing?.receipts?.find((r) => r.id === body.mutationId);
       if (receipt) {
         if (receipt.hash !== digest)
@@ -536,6 +563,13 @@ export function createApp(config: AppConfig, store?: Store) {
       const verified = await verifyAsset(bytes, name);
       const owner = res.locals.session!.userId;
       const before = await store!.requireCurrent(owner, generation);
+      const targetProject = before.projects.find((p) => p.document.id === projectId);
+      if (targetProject && !supportsCloud(targetProject.document))
+        throw new ApiError(
+          403,
+          'PROJECT_LOCAL_ONLY',
+          'Cloud asset uploads are unavailable for Showcase projects.',
+        );
       const previous = before.assets.find((x) => x.id === id);
       const available = previous && (await store!.assetAvailable(before, previous));
       const directory = path.dirname(store!.path(owner, generation, id));
@@ -548,6 +582,12 @@ export function createApp(config: AppConfig, store?: Store) {
         const a = await store!.mutate(owner, (a) => {
           if (a.generation !== generation || expired(a.retention, Date.now()))
             throw new ApiError(410, 'WORKSPACE_EXPIRED', 'Workspace expired');
+          if (a.projects.some((p) => p.document.id === projectId && !supportsCloud(p.document)))
+            throw new ApiError(
+              403,
+              'PROJECT_LOCAL_ONLY',
+              'Cloud asset uploads are unavailable for Showcase projects.',
+            );
           if (!a.consent || !a.projects.some((p) => p.document.id === projectId))
             throw new ApiError(
               400,

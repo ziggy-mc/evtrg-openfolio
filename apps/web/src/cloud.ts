@@ -1,3 +1,4 @@
+import { supportsCloud } from '../../../packages/shared/src/projects';
 import {
   type Project,
   type LocalProject,
@@ -88,6 +89,12 @@ export async function api<T>(
   return r.json();
 }
 export async function syncProject(p: LocalProject, a: Account, mutationId?: string) {
+  if (!supportsCloud(p))
+    throw new CloudError(
+      'PROJECT_LOCAL_ONLY',
+      'Showcase projects are stored locally. Cloud copies are unchanged.',
+      403,
+    );
   if (p.cloud && p.cloud.generation !== a.generation)
     throw new CloudError(
       'WORKSPACE_EXPIRED',
@@ -135,6 +142,8 @@ export async function syncProject(p: LocalProject, a: Account, mutationId?: stri
 }
 export async function syncAsset(projectId: string, id: string, a: Account) {
   const project = await getProject(projectId);
+  if (project && !supportsCloud(project))
+    throw new CloudError('PROJECT_LOCAL_ONLY', 'Showcase files stay on this device.', 403);
   if (project?.cloud && project.cloud.generation !== a.generation)
     throw new CloudError(
       'WORKSPACE_EXPIRED',

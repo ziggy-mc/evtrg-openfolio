@@ -525,3 +525,24 @@ it('coalesces a project pull and automatic retry while media is already download
   expect(remote).toHaveBeenCalledOnce();
   expect(await (await getAssets(p.id))[0].blob?.text()).toBe('shared download');
 });
+
+it('rejects direct Showcase sync calls before any network request and preserves local bytes', async () => {
+  const { createTypedProject } = await import('../packages/shared/src/projects');
+  const p = createTypedProject('Local', 'showcase'),
+    a = account();
+  const meta = { id: newId(), name: 'local.png', mime: 'image/png', size: 5 };
+  p.assets = [meta];
+  await saveProject(p);
+  await saveAsset({
+    key: `${p.id}:${meta.id}`,
+    projectId: p.id,
+    meta,
+    blob: new Blob(['bytes']),
+    status: 'local',
+  });
+  const network = vi.spyOn(globalThis, 'fetch');
+  await expect(syncProject(p, a)).rejects.toMatchObject({ code: 'PROJECT_LOCAL_ONLY' });
+  await expect(syncAsset(p.id, meta.id, a)).rejects.toMatchObject({ code: 'PROJECT_LOCAL_ONLY' });
+  expect(network).not.toHaveBeenCalled();
+  expect(await (await getAssets(p.id))[0].blob!.text()).toBe('bytes');
+});

@@ -1,3 +1,6 @@
+import { ProjectCreationDialog } from './components/ProjectCreationDialog';
+import { createTypedProject } from '../../../packages/shared/src/projects';
+import type { ProjectType } from '../../../packages/shared/src/schema';
 import { registerSW } from 'virtual:pwa-register';
 import { flushProject } from './flush';
 import { GlobalNavigation } from './components/GlobalNavigation';
@@ -77,6 +80,7 @@ function App() {
     [busy, setBusy] = useState(false),
     [storageWarning, setStorageWarning] = useState(false),
     [updateReady, setUpdateReady] = useState(false);
+  const [creation, setCreation] = useState<{ preset?: string }>();
   const updateSW = useRef<(reload?: boolean) => Promise<void>>(async () => {});
   useEffect(() => {
     announceAccountChange();
@@ -210,9 +214,12 @@ function App() {
         .then(setAccount)
         .catch((e) => notify(e.message));
   }, [path, account?.csrf]);
-  const create = async (preset = 'minimal') => {
+  const create = (preset = 'minimal') => {
+    setCreation({ preset });
+  };
+  const finishCreation = async (name: string, type: ProjectType) => {
     rememberGuest();
-    const p = newProject('My new space', preset);
+    const p = createTypedProject(name, type, creation?.preset);
     await storage.saveProject(p);
     await storage.requestPersistence();
     await refresh();
@@ -313,6 +320,9 @@ function App() {
           })
         }
       />
+      {creation && (
+        <ProjectCreationDialog close={() => setCreation(undefined)} create={finishCreation} />
+      )}
       {updateReady && (
         <div className="update-notice" role="status">
           <span>A new builder version is ready.</span>
@@ -544,7 +554,7 @@ function App() {
                   All templates <ArrowUpRight size={16} />
                 </Link>
               </div>
-              <TemplateGrid limit={3} create={(preset) => void run(() => create(preset))} />
+              <TemplateGrid limit={3} create={(preset) => create(preset)} />
             </section>
             <section className="closing">
               <span className="asterisk-static">✳︎</span>
@@ -578,7 +588,7 @@ function App() {
             <em>not a set of rules.</em>
           </h1>
           <p className="lede">Ten original templates. Every detail is yours to change.</p>
-          <TemplateGrid create={(preset) => void run(() => create(preset))} />
+          <TemplateGrid create={(preset) => create(preset)} />
           <button
             className="button outline"
             onClick={() =>
@@ -681,7 +691,7 @@ function App() {
                   }}
                 />
               </label>
-              <button className="button dark" onClick={() => void run(() => create())}>
+              <button className="button dark" onClick={() => create()}>
                 <Plus size={17} /> Create a website
               </button>
             </div>
@@ -960,10 +970,8 @@ function App() {
         <DocumentPage
           path={path}
           Link={Link}
-          create={() => {
-            rememberGuest();
-            navigate('/dashboard');
-          }}
+          create={() => navigate(guest || account ? '/dashboard' : '/signin')}
+          actionLabel={guest || account ? 'Open Dashboard' : 'Start Building'}
         />
       )}
       {!editorId && (
@@ -1085,7 +1093,9 @@ function DocumentPage({
   path,
   Link,
   create,
+  actionLabel,
 }: {
+  actionLabel: string;
   path: string;
   Link: React.ComponentType<{ to: string; children: React.ReactNode; className?: string }>;
   create: () => void;
@@ -1291,7 +1301,7 @@ function DocumentPage({
         </section>
       ))}
       <button className="button dark" onClick={create}>
-        Continue as Guest <ArrowUpRight size={17} />
+        {actionLabel} <ArrowUpRight size={17} />
       </button>
     </main>
   );

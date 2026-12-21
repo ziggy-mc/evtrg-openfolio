@@ -54,6 +54,7 @@ export const deploymentTargets = {
     // Official Blueprint spec: type web + runtime static, buildCommand, staticPublishPath.
     // https://render.com/docs/blueprint-spec (verified for this release)
     files: {
+      'vercel.json': text(JSON.stringify(vercelConfiguration, null, 2) + '\n'),
       'render.yaml': text(
         `services:\n  - type: web\n    name: my-website\n    runtime: static\n    buildCommand: ${staticBuildCommand}\n    staticPublishPath: ./public\n`,
       ),
@@ -97,13 +98,31 @@ export const deploymentTargets = {
 } satisfies Record<string, DeploymentTarget>;
 export type DeploymentTargetId = keyof typeof deploymentTargets;
 export const deploymentTargetIds = Object.keys(deploymentTargets) as DeploymentTargetId[];
-export function deploymentTarget(id: DeploymentTargetId): DeploymentTarget {
+export function deploymentTarget(id: DeploymentTargetId, pageCount = 1): DeploymentTarget {
   if (!Object.hasOwn(deploymentTargets, id))
     throw new Error('Choose a supported deployment platform.');
-  return deploymentTargets[id];
+  const target: DeploymentTarget = structuredClone(deploymentTargets[id]);
+  if (pageCount > 1) {
+    const command = staticBuildCommand.replace('index.html', '*.html');
+    if (target.files['vercel.json'])
+      target.files['vercel.json'] = text(
+        JSON.stringify({ ...vercelConfiguration, buildCommand: command }, null, 2) + '\n',
+      );
+    if (target.files['render.yaml'])
+      target.files['render.yaml'].content = target.files['render.yaml'].content.replace(
+        staticBuildCommand,
+        command,
+      );
+    if (target.files.Dockerfile)
+      target.files.Dockerfile.content = target.files.Dockerfile.content.replace(
+        'index.html package.json',
+        '*.html package.json',
+      );
+  }
+  return target;
 }
-export const exportContents = (id: DeploymentTargetId) => [
-  'index.html',
+export const exportContents = (id: DeploymentTargetId, pages = ['index.html']) => [
+  ...pages,
   'css/',
   'js/',
   'assets/',

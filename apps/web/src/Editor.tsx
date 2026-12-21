@@ -1,3 +1,13 @@
+import { SiteWorkspace, type SiteMode } from './components/SiteWorkspace';
+import { componentsFor, createComponent } from '../../../packages/shared/src/components';
+import {
+  projectType,
+  supportsCloud,
+  homePage,
+  expandToScratch,
+  showcaseDisclaimer,
+  typeLabels,
+} from '../../../packages/shared/src/projects';
 import { registerProjectFlush } from './flush';
 import { MetadataControls } from './components/MetadataControls';
 import { searchSettings } from './settings-index';
@@ -77,20 +87,6 @@ type Props = {
   ensureConsent: () => Promise<Account | undefined>;
   onBack: () => Promise<void>;
 };
-const types: Section['type'][] = [
-  'text',
-  'links',
-  'image',
-  'button',
-  'divider',
-  'gallery',
-  'portfolio',
-  'skills',
-  'contact',
-  'embed',
-  'card',
-  'audio',
-];
 function Field({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {
   const id = useId();
   return (
@@ -227,11 +223,20 @@ export default function Editor({
     future: LocalProject[];
   }>({ past: [], present: initial, future: [] });
   const p = history.present;
+  const type = projectType(p);
+  const site = !!p.config.pages;
+  const cloudAvailable = supportsCloud(p);
+  const [pageId, setPageId] = useState<string | undefined>(homePage(initial)?.id);
+  const activePageId = p.config.pages?.some((page) => page.id === pageId)
+    ? pageId
+    : homePage(p)?.id;
   const latest = useRef(p);
   latest.current = p;
-  const [selected, setSelected] = useState('profile'),
+  const [selected, setSelected] = useState(initial.config.pages ? '' : 'profile'),
     [mobileTab, setMobileTab] = useState(
-      sessionStorage.getItem('openfolio-workspace') ? 'controls' : 'preview',
+      initial.config.pages || sessionStorage.getItem('openfolio-workspace')
+        ? 'controls'
+        : 'preview',
     ),
     [fullscreen, setFullscreen] = useState(false),
     [saveStatus, setSaveStatus] = useState('Saved locally'),
@@ -247,7 +252,11 @@ export default function Editor({
     dragId = useRef('');
   const mediaCache = useRef<storage.PreviewAssetCache>(new Map());
   const [category, setCategory] = useState(() =>
-      sessionStorage.getItem('openfolio-workspace') === 'assets' ? 'assets' : 'profile',
+      sessionStorage.getItem('openfolio-workspace') === 'assets'
+        ? 'assets'
+        : initial.config.pages
+          ? 'components'
+          : 'profile',
     ),
     [settingsSearch, setSettingsSearch] = useState(''),
     [assetSearch, setAssetSearch] = useState('');
@@ -267,7 +276,24 @@ export default function Editor({
       setDisclosuresReady(true);
     });
   }, []);
-  const leftTab = category === 'assets' ? 'assets' : category === 'code' ? 'source' : 'sections';
+  const siteMode: SiteMode =
+    category === 'pages'
+      ? 'pages'
+      : category === 'navigation'
+        ? 'navigation'
+        : category === 'footer'
+          ? 'siteFooter'
+          : 'components';
+  const purposePanel =
+    category === 'components' ||
+    (site && ['overview', 'sections', 'pages', 'navigation', 'footer'].includes(category));
+  const leftTab = purposePanel
+    ? 'site'
+    : category === 'assets'
+      ? 'assets'
+      : category === 'code'
+        ? 'source'
+        : 'sections';
   const rightTab = ['background', 'layout', 'typography', 'footer'].includes(category)
     ? 'design'
     : ['animations', 'effects'].includes(category)
@@ -458,6 +484,13 @@ export default function Editor({
     />
   );
   const categories = [
+    ['components', 'Components', 'library hero features gallery FAQ team content'],
+    ...(site
+      ? [
+          ['pages', 'Pages', 'home about contact metadata multi-page'],
+          ['navigation', 'Navigation', 'website logo menu page links'],
+        ]
+      : []),
     ['overview', 'Overview', 'sections components'],
     [
       'profile',
@@ -501,16 +534,38 @@ export default function Editor({
       'website settings embed favicon title description deployment',
     ],
     ['code', 'Source code', 'HTML CSS JavaScript'],
-  ];
+  ].filter(
+    ([id]) =>
+      !(site && ['overview', 'sections', 'social', 'buttons'].includes(id)) &&
+      !(
+        type === 'showcase' &&
+        ['profile', 'social', 'buttons', 'animations', 'effects', 'settings'].includes(id)
+      ),
+  );
   const groups = [
     {
       name: 'Customize',
-      ids: ['overview', 'profile', 'background', 'social', 'buttons', 'layout', 'typography'],
+      ids: [
+        'overview',
+        'components',
+        'profile',
+        'background',
+        'social',
+        'buttons',
+        'layout',
+        'typography',
+      ],
     },
     { name: 'Appearance & effects', ids: ['animations', 'effects', 'footer'] },
-    { name: 'Project management', ids: ['sections', 'assets', 'settings', 'metadata', 'code'] },
+    {
+      name: 'Project management',
+      ids: ['pages', 'navigation', 'sections', 'assets', 'settings', 'metadata', 'code'],
+    },
   ];
   const icons: Record<string, typeof Layers> = {
+    components: Layers,
+    pages: List,
+    navigation: Link,
     overview: Layers,
     profile: UserRound,
     background: Image,
@@ -528,6 +583,7 @@ export default function Editor({
     code: Code2,
   };
   const chooseCategory = (next: string) => {
+    if (site && ['overview', 'sections'].includes(next)) next = 'components';
     const group = groups.find((g) => g.ids.includes(next));
     if (group) setNavGroups((old) => ({ ...old, [group.name]: true }));
     const panel = document.querySelector('.studio-right');
@@ -639,10 +695,19 @@ export default function Editor({
       return;
     }
     const [sectionId, itemId] = id.split(':');
-    const component = p.config.sections.find((s) => s.id === sectionId);
+    const component = [
+      ...p.config.sections,
+      ...(p.config.pages || []).flatMap((page) => page.sections),
+    ].find((s) => s.id === sectionId);
     if (!component || (itemId && !component.items.some((item) => item.id === itemId))) return;
     chooseCategory(
-      component.type === 'button' ? 'buttons' : component.type === 'links' ? 'social' : 'overview',
+      site
+        ? 'components'
+        : component.type === 'button'
+          ? 'buttons'
+          : component.type === 'links'
+            ? 'social'
+            : 'overview',
     );
     setSelected(sectionId);
     if (itemId)
@@ -692,34 +757,14 @@ export default function Editor({
     });
   const addSection = (type: Section['type']) => {
     const id = newId();
-    edit((project) =>
-      project.config.sections.push({
-        id,
-        type,
-        title: type === 'divider' ? '' : `New ${type}`,
-        body: '',
-        url: '',
-        items:
-          type === 'links'
-            ? [
-                {
-                  id: newId(),
-                  label: 'New social link',
-                  url: 'https://example.com',
-                  description: '',
-                  icon: '↗',
-                },
-              ]
-            : [],
-        visible: true,
-      }),
-    );
+    edit((project) => project.config.sections.push({ ...createComponent(type), id }));
     setSelected(id);
     setShowAdd(false);
     setCategory(type === 'button' ? 'buttons' : type === 'links' ? 'social' : 'overview');
     setMobileTab('controls');
   };
   const sync = async () => {
+    if (!cloudAvailable) throw new Error(showcaseDisclaimer);
     const a = await ensureConsent();
     if (!a) return;
     const snapshot = await storage.saveProject(
@@ -737,7 +782,7 @@ export default function Editor({
       throw new Error('This asset was permanently deleted. Upload it as a new file instead.');
     const mime = await checkFile(file, file.name);
     const previous = replaceId ? await storage.getAsset(p.id, replaceId) : undefined;
-    const syncEnabled = previous?.syncEnabled ?? syncNewFiles;
+    const syncEnabled = cloudAvailable && (previous?.syncEnabled ?? syncNewFiles);
     const hash = await storage.fingerprint(file);
     const versioned = !!(
       replaceId &&
@@ -820,7 +865,9 @@ export default function Editor({
         data-category={category}
         data-workspace={leftTab}
         data-control-panel={
-          ['overview', 'sections', 'assets', 'code'].includes(category) ? 'left' : 'right'
+          purposePanel || ['overview', 'sections', 'assets', 'code'].includes(category)
+            ? 'left'
+            : 'right'
         }
         className={`studio ${fullscreen ? 'fullscreen' : ''} mobile-${mobileTab}`}
       >
@@ -854,9 +901,33 @@ export default function Editor({
                 })
               }
             />
+            <span className="project-type-label">
+              {typeLabels[type]}
+              {type === 'showcase' ? ' · Local only' : ''}
+            </span>
             <SaveStatus id={p.id} local={saveStatus} account={account} />
           </div>
           <div className="studio-actions">
+            {type !== 'scratch' && (
+              <button
+                className="tiny-button expand-builder"
+                onClick={() => {
+                  if (
+                    confirm(
+                      'Expand to From Scratch? All content, assets, design settings and custom code are kept. The page layout may differ. Existing cloud links continue syncing; local projects need a separate cloud opt-in. No cloud copy is deleted.',
+                    )
+                  ) {
+                    edit((project) => Object.assign(project, expandToScratch(project)));
+                    setCategory('components');
+                    setSelected('');
+                    setMobileTab('controls');
+                  }
+                }}
+              >
+                Expand builder
+              </button>
+            )}
+
             <button
               className="button outline small private-preview-button"
               aria-label="Open private preview"
@@ -882,7 +953,7 @@ export default function Editor({
             >
               <Redo2 size={17} />
             </button>
-            {account && !p.cloud ? (
+            {account && cloudAvailable && !p.cloud ? (
               <button
                 className="button outline small sync-button"
                 disabled={working}
@@ -893,7 +964,8 @@ export default function Editor({
               </button>
             ) : (
               <span className="local-pill">
-                <HardDrive size={13} /> Local project
+                <HardDrive size={13} />{' '}
+                {p.cloud ? 'Cloud linked' : type === 'showcase' ? 'Local only' : 'Local project'}
               </span>
             )}
             <button
@@ -942,80 +1014,84 @@ export default function Editor({
           />
           {settingsSearch.trim() && (
             <div className="settings-results" role="list" aria-label="Settings search results">
-              {searchSettings(settingsSearch).map((result) => (
-                <button
-                  key={result.category + result.label}
-                  onClick={() => {
-                    chooseCategory(result.category);
-                    setSettingsSearch('');
-                    setTimeout(() => {
-                      const labels = [
-                        ...document.querySelectorAll<HTMLElement>(
-                          '.studio-right .field label, .studio-right label.field, .studio-right label.toggle',
-                        ),
-                      ];
-                      const label = labels.find((n) =>
-                        (n.textContent || '')
-                          .trim()
-                          .toLowerCase()
-                          .startsWith(result.label.toLowerCase()),
-                      );
-                      if (label) {
-                        let node: HTMLElement | null = label;
-                        while (node) {
-                          if (node instanceof HTMLDetailsElement) node.open = true;
-                          node = node.parentElement;
-                        }
-                        label.scrollIntoView({ block: 'center', behavior: 'smooth' });
-                        const control =
-                          label instanceof HTMLLabelElement && label.htmlFor
-                            ? document.getElementById(label.htmlFor)
-                            : label.querySelector('input,textarea,select,button') ||
-                              label.parentElement?.querySelector('input,textarea,select,button');
-                        const named = [
+              {searchSettings(settingsSearch)
+                .filter((result) => categories.some(([id]) => id === result.category))
+                .map((result) => (
+                  <button
+                    key={result.category + result.label}
+                    onClick={() => {
+                      chooseCategory(result.category);
+                      setSettingsSearch('');
+                      setTimeout(() => {
+                        const labels = [
                           ...document.querySelectorAll<HTMLElement>(
-                            '.studio-right input[aria-label],.studio-right textarea[aria-label],.studio-right select[aria-label]',
+                            '.studio-right .field label, .studio-right label.field, .studio-right label.toggle',
                           ),
-                        ].find(
-                          (n) =>
-                            n.getAttribute('aria-label')?.toLowerCase() ===
-                            result.label.toLowerCase(),
+                        ];
+                        const label = labels.find((n) =>
+                          (n.textContent || '')
+                            .trim()
+                            .toLowerCase()
+                            .startsWith(result.label.toLowerCase()),
                         );
-                        const focusable =
-                          named ||
-                          (control?.matches('input,textarea,select,button')
-                            ? control
-                            : control?.querySelector('input,textarea,select,button'));
-                        (focusable as HTMLElement | null)?.focus({ preventScroll: true });
-                        label.classList.add('setting-highlight');
-                        setTimeout(() => label.classList.remove('setting-highlight'), 1600);
-                      } else {
-                        const named = [
-                          ...document.querySelectorAll<HTMLElement>('.studio-right [aria-label]'),
-                        ].find((n) => n.getAttribute('aria-label') === result.label);
-                        if (named) {
-                          let node: HTMLElement | null = named;
+                        if (label) {
+                          let node: HTMLElement | null = label;
                           while (node) {
                             if (node instanceof HTMLDetailsElement) node.open = true;
                             node = node.parentElement;
                           }
-                          named.scrollIntoView({ block: 'center' });
-                          named.focus();
-                        } else
-                          notify(
-                            result.category === 'buttons'
-                              ? 'Add or select a button to edit this setting.'
-                              : `Open ${result.label} after selecting its media type or mode in this category.`,
+                          label.scrollIntoView({ block: 'center', behavior: 'smooth' });
+                          const control =
+                            label instanceof HTMLLabelElement && label.htmlFor
+                              ? document.getElementById(label.htmlFor)
+                              : label.querySelector('input,textarea,select,button') ||
+                                label.parentElement?.querySelector('input,textarea,select,button');
+                          const named = [
+                            ...document.querySelectorAll<HTMLElement>(
+                              '.studio-right input[aria-label],.studio-right textarea[aria-label],.studio-right select[aria-label]',
+                            ),
+                          ].find(
+                            (n) =>
+                              n.getAttribute('aria-label')?.toLowerCase() ===
+                              result.label.toLowerCase(),
                           );
-                      }
-                    }, 100);
-                  }}
-                >
-                  {result.label}
-                  <small>{result.category}</small>
-                </button>
-              ))}
-              {!searchSettings(settingsSearch).length && <p>No matching settings.</p>}
+                          const focusable =
+                            named ||
+                            (control?.matches('input,textarea,select,button')
+                              ? control
+                              : control?.querySelector('input,textarea,select,button'));
+                          (focusable as HTMLElement | null)?.focus({ preventScroll: true });
+                          label.classList.add('setting-highlight');
+                          setTimeout(() => label.classList.remove('setting-highlight'), 1600);
+                        } else {
+                          const named = [
+                            ...document.querySelectorAll<HTMLElement>('.studio-right [aria-label]'),
+                          ].find((n) => n.getAttribute('aria-label') === result.label);
+                          if (named) {
+                            let node: HTMLElement | null = named;
+                            while (node) {
+                              if (node instanceof HTMLDetailsElement) node.open = true;
+                              node = node.parentElement;
+                            }
+                            named.scrollIntoView({ block: 'center' });
+                            named.focus();
+                          } else
+                            notify(
+                              result.category === 'buttons'
+                                ? 'Add or select a button to edit this setting.'
+                                : `Open ${result.label} after selecting its media type or mode in this category.`,
+                            );
+                        }
+                      }, 100);
+                    }}
+                  >
+                    {result.label}
+                    <small>{result.category}</small>
+                  </button>
+                ))}
+              {!searchSettings(settingsSearch).filter((result) =>
+                categories.some(([id]) => id === result.category),
+              ).length && <p>No matching settings.</p>}
             </div>
           )}
           <div className="category-options">
@@ -1062,7 +1138,22 @@ export default function Editor({
           <button className="category-back" onClick={() => setMobileTab('categories')}>
             ← All categories
           </button>
-          {leftTab === 'sections' ? (
+          {leftTab === 'site' ? (
+            <SiteWorkspace
+              project={p}
+              pageId={activePageId}
+              onPage={(id) => {
+                setPageId(id);
+                setSelected('');
+              }}
+              mode={siteMode}
+              selected={selected}
+              select={setSelected}
+              edit={edit}
+              assetSelect={assetSelect}
+              category={chooseCategory}
+            />
+          ) : leftTab === 'sections' ? (
             <>
               <div className="panel-heading">
                 <h2>Your canvas</h2>
@@ -1167,12 +1258,28 @@ export default function Editor({
               </button>
               {showAdd && (
                 <div className="block-picker">
-                  {types.map((type) => (
-                    <button key={type} onClick={() => addSection(type)}>
-                      {type}
-                      <Plus size={12} />
-                    </button>
-                  ))}
+                  {componentsFor(type)
+                    .filter((d) => !['profile', 'navigation', 'siteFooter'].includes(d.type))
+                    .map((definition) => (
+                      <button
+                        key={definition.type}
+                        onClick={() => {
+                          if (
+                            ['experience', 'education', 'columns', 'spacer'].includes(
+                              definition.type,
+                            )
+                          ) {
+                            const component = createComponent(definition.type);
+                            edit((p) => p.config.sections.push(component));
+                            chooseCategory('components');
+                            setSelected(component.id);
+                          } else addSection(definition.type);
+                        }}
+                      >
+                        {definition.name}
+                        <Plus size={12} />
+                      </button>
+                    ))}
                 </div>
               )}
               <div className="left-bottom">
@@ -1191,6 +1298,10 @@ export default function Editor({
                         edit((project) => {
                           const config = newProject().config;
                           config.code = project.config.code;
+                          config.projectType = project.config.projectType;
+                          config.pages = project.config.pages;
+                          config.navigation = project.config.navigation;
+                          config.siteFooter = project.config.siteFooter;
                           project.config = config;
                         });
                     })
@@ -1246,10 +1357,11 @@ export default function Editor({
                   }}
                 />
               </label>
+              {type === 'showcase' && <p className="panel-help">{showcaseDisclaimer}</p>}
               <p className="panel-help">
                 Local copies always come first. Cloud quotas don’t limit your device.
               </p>
-              {account && (
+              {account && cloudAvailable && (
                 <div style={{ padding: '0 18px' }}>
                   <Toggle
                     label="Sync new files to cloud"
@@ -1265,7 +1377,7 @@ export default function Editor({
                   </p>
                 </div>
               )}
-              {account && (
+              {account && cloudAvailable && (
                 <p className="cloud-usage">
                   <Cloud size={13} /> {readableBytes(account.usedBytes)} /{' '}
                   {readableBytes(account.limits.assetBytes)}
@@ -1306,7 +1418,7 @@ export default function Editor({
                       >
                         {status}
                       </span>
-                      {account && a && (
+                      {account && cloudAvailable && a && (
                         <Toggle
                           label="Allow cloud sync"
                           checked={a.syncEnabled !== false}
@@ -1326,20 +1438,25 @@ export default function Editor({
                         </p>
                       )}
                       <div className="actions">
-                        {account && a?.blob && a.syncEnabled !== false && p.cloud && !remote && (
-                          <button
-                            className="tiny-button"
-                            onClick={() =>
-                              void run(async () => {
-                                await syncAsset(p.id, meta.id, await api<Account>('/me'));
-                                await refreshAccount();
-                                setAssetTick((n) => n + 1);
-                              })
-                            }
-                          >
-                            Sync file <Cloud size={12} />
-                          </button>
-                        )}
+                        {account &&
+                          cloudAvailable &&
+                          a?.blob &&
+                          a.syncEnabled !== false &&
+                          p.cloud &&
+                          !remote && (
+                            <button
+                              className="tiny-button"
+                              onClick={() =>
+                                void run(async () => {
+                                  await syncAsset(p.id, meta.id, await api<Account>('/me'));
+                                  await refreshAccount();
+                                  setAssetTick((n) => n + 1);
+                                })
+                              }
+                            >
+                              Sync file <Cloud size={12} />
+                            </button>
+                          )}
                         <label className="tiny-button">
                           {a?.blob ? 'Replace' : 'Re-upload'}
                           <Upload size={12} />
@@ -1357,7 +1474,7 @@ export default function Editor({
                             }}
                           />
                         </label>
-                        {account && remote && (
+                        {account && cloudAvailable && remote && (
                           <button
                             className="tiny-button"
                             onClick={() =>
@@ -1419,6 +1536,11 @@ export default function Editor({
         </aside>
         <PreviewWorkspace
           project={p}
+          pageId={activePageId}
+          onPage={(id) => {
+            setPageId(id);
+            setSelected('');
+          }}
           urls={urls}
           frameRef={iframe}
           onSelect={selectPreview}
@@ -1680,6 +1802,25 @@ export default function Editor({
                           x.avatarSize = v;
                         })
                       }
+                    />
+                    <Range
+                      label="Avatar glow"
+                      value={p.config.profile.avatarGlow ?? 0}
+                      min={0}
+                      max={60}
+                      onChange={(v) => change('profile', (p) => (p.avatarGlow = v))}
+                    />
+                    <Range
+                      label="Avatar border width"
+                      value={p.config.profile.avatarBorderWidth ?? 0}
+                      min={0}
+                      max={12}
+                      onChange={(v) => change('profile', (p) => (p.avatarBorderWidth = v))}
+                    />
+                    <Color
+                      label="Avatar border color"
+                      value={p.config.profile.avatarBorderColor || p.config.typography.accent}
+                      onChange={(v) => change('profile', (p) => (p.avatarBorderColor = v))}
                     />
                     <Select
                       label="Picture shape"
@@ -2524,7 +2665,7 @@ export default function Editor({
                 </div>
               </>
             )}
-            {account && p.cloud && (
+            {account && cloudAvailable && p.cloud && (
               <div className="editor-cloud">
                 <Cloud size={16} />
                 <p>

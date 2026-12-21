@@ -89,6 +89,10 @@ for (const width of [1440, 768, 390])
     await page.goto(`${fixture.origin}/signin`);
     await page.getByRole('button', { name: 'Continue as Guest', exact: true }).click();
     await page.getByRole('button', { name: 'Create a website', exact: true }).first().click();
+    await page
+      .getByRole('dialog')
+      .getByRole('button', { name: 'Create project', exact: true })
+      .click();
     await selectCategory(page, 'Profile');
     await expect(page.getByLabel('Display name', { exact: true })).toBeVisible();
     await expect(page.getByLabel('Pronouns', { exact: true })).not.toBeVisible();
@@ -175,6 +179,10 @@ test('cloud navigation keeps one project card, opens cached work offline and pre
     const first = await owner.newPage();
     await first.goto(`${fixture.origin}/dashboard`);
     await first.getByRole('button', { name: 'Create a website', exact: true }).click();
+    await first
+      .getByRole('dialog')
+      .getByRole('button', { name: 'Create project', exact: true })
+      .click();
     await first.getByLabel('Project name', { exact: true }).fill('Cloud notes');
     await first.getByLabel('Display name', { exact: true }).fill('Across devices');
     await first

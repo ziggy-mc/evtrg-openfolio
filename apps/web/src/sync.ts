@@ -1,3 +1,4 @@
+import { supportsCloud } from '../../../packages/shared/src/projects';
 import { api, syncAsset, syncProject, hydrateAssets, CloudError, type Account } from './cloud';
 import {
   claimSync,
@@ -35,7 +36,7 @@ export function startAutoSync(
         if (!job) continue;
         try {
           const project = await getProject(job.projectId);
-          if (!project?.cloud) {
+          if (!project?.cloud || !supportsCloud(project)) {
             await finishSync(job);
             continue;
           }
@@ -127,7 +128,9 @@ export function startAutoSync(
       }
       if (!stopped && Date.now() >= nextAssets) {
         nextAssets = Date.now() + 5000;
-        const projects = (await listProjects()).filter((p) => p.cloud?.generation === generation);
+        const projects = (await listProjects()).filter(
+          (p) => p.cloud?.generation === generation && supportsCloud(p),
+        );
         if (projects.length) {
           const account = await api<Account>('/me');
           if (account.generation !== generation) return;
