@@ -233,11 +233,13 @@ export default function Editor({
     [assets, setAssets] = useState<LocalAsset[]>([]),
     [urls, setUrls] = useState<Record<string, string>>({}),
     [assetTick, setAssetTick] = useState(0),
+    [unreadableMedia, setUnreadableMedia] = useState<string[]>([]),
     [runtimeError, setRuntimeError] = useState(''),
     [showAdd, setShowAdd] = useState(false),
     [showPrivatePreview, setShowPrivatePreview] = useState(false);
   const iframe = useRef<HTMLIFrameElement>(null),
     dragId = useRef('');
+  const mediaCache = useRef<storage.PreviewAssetCache>(new Map());
   const [category, setCategory] = useState(() =>
       sessionStorage.getItem('openfolio-workspace') === 'assets' ? 'assets' : 'profile',
     ),
@@ -310,19 +312,30 @@ export default function Editor({
     [],
   );
   useEffect(() => {
-    let cancelled = false;
-    void storage
-      .getAssets(p.id)
-      .then(async (a) => {
-        const map = await storage.previewAssets(p);
-        if (!cancelled) {
-          setAssets(a);
-          setUrls(map);
-        }
-      })
-      .catch((e) => notify(e.message));
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>,
+      attempts = 0;
+    const read = async () => {
+      try {
+        const result = await storage.loadPreviewAssets(p, {
+          signal: controller.signal,
+          cache: mediaCache.current,
+        });
+        if (controller.signal.aborted) return;
+        setAssets(result.assets);
+        setUrls(result.urls);
+        setUnreadableMedia(result.unreadable.map((meta) => meta.name));
+        if (!result.unreadable.length) return;
+      } catch {
+        if (controller.signal.aborted) return;
+        setUnreadableMedia(['Browser media storage']);
+      }
+      timer = setTimeout(() => void read(), Math.min(4000, 250 * 2 ** Math.min(attempts++, 4)));
+    };
+    void read();
     return () => {
-      cancelled = true;
+      controller.abort();
+      clearTimeout(timer);
     };
   }, [p.id, manifestKey, assetTick]);
   useEffect(() => {
@@ -1279,6 +1292,11 @@ export default function Editor({
           fullscreen={fullscreen}
           onFullscreen={() => setFullscreen(!fullscreen)}
         />
+        {!!unreadableMedia.length && (
+          <div className="media-read-status" role="status">
+            Reading local media; retrying automatically: {unreadableMedia.join(', ')}.
+          </div>
+        )}
         {runtimeError && (
           <div className="preview-error" role="status">
             Preview script: {runtimeError}

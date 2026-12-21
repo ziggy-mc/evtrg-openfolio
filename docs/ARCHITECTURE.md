@@ -39,6 +39,8 @@ Cloud workspaces expire on reads and on worker scans. Generation tokens stop sta
 
 No advertising, analytics, fingerprinting, mandatory branding, or external platform dependencies are embedded in base exports. Optional user-added remote links/embeds/code are documented. Hosting provider/Discord logs and operator backups are governed by their policies. See BACKUPS.md for deletion semantics.
 
+Preview media is read per file from one IndexedDB snapshot. Component-scoped caches reuse data URLs only for matching asset hashes, sizes and MIME types. Native FileReader work is aborted when superseded; failed files retry independently without discarding readable media or changing cached original bytes. See [MEDIA_LOADING.md](MEDIA_LOADING.md).
+
 ## Private browser preview URLs
 
 The private preview entrypoint authenticates the session and checks an account-bound, expiring grant before serving its no-store application shell. An authorized API check and matching IndexedDB permission precede local project/media reads. Only grant metadata is kept server-side; project bytes remain local unless independently opted into cloud saving. The viewer reuses the opaque-origin preview sandbox and rechecks access on focus, account changes and every 15 seconds. Offline access fails closed. Preview URLs are excluded from service-worker navigation fallback and proxied to the API in development. See [PRIVATE_PREVIEW.md](PRIVATE_PREVIEW.md).

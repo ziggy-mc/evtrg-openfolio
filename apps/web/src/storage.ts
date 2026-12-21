@@ -283,24 +283,80 @@ export async function requestPersistence() {
   if (navigator.storage?.persist) return navigator.storage.persist();
   return false;
 }
-export async function previewAssets(p: LocalProject) {
-  const map: Record<string, string> = {};
-  for (const a of await getAssets(p.id)) {
-    if (
-      a.blob &&
-      p.assets.some((m) => m.id === a.meta.id) &&
-      !p.deletedAssetIds?.includes(a.meta.id)
-    )
-      map[a.meta.id] = await blobDataUrl(a.blob);
+export type PreviewAssetCache = Map<
+  string,
+  { hash: string; size: number; mime: string; url: string }
+>;
+export async function loadPreviewAssets(
+  p: LocalProject,
+  { signal, cache = new Map() }: { signal?: AbortSignal; cache?: PreviewAssetCache } = {},
+) {
+  const assets = await getAssets(p.id);
+  const urls: Record<string, string> = {},
+    unreadable: AssetMeta[] = [];
+  const files = assets.filter(
+    (a) =>
+      a.blob && p.assets.some((m) => m.id === a.meta.id) && !p.deletedAssetIds?.includes(a.meta.id),
+  );
+  for (const id of cache.keys()) if (!files.some((a) => a.meta.id === id)) cache.delete(id);
+  for (const file of files) {
+    signal?.throwIfAborted();
+    const hash = file.hash || file.meta.hash,
+      cached = cache.get(file.meta.id),
+      blob = file.blob!;
+    if (hash && cached?.hash === hash && cached.size === blob.size && cached.mime === blob.type) {
+      urls[file.meta.id] = cached.url;
+      continue;
+    }
+    cache.delete(file.meta.id);
+    try {
+      const url = await blobDataUrl(blob, signal);
+      signal?.throwIfAborted();
+      urls[file.meta.id] = url;
+      if (hash) cache.set(file.meta.id, { hash, size: blob.size, mime: blob.type, url });
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      // A transient error in one native Blob must not discard other readable media.
+      unreadable.push(file.meta);
+    }
   }
-  return map;
+  return { assets, urls, unreadable };
 }
-export function blobDataUrl(blob: Blob): Promise<string> {
+export async function previewAssets(p: LocalProject) {
+  return (await loadPreviewAssets(p)).urls;
+}
+export function blobDataUrl(blob: Blob, signal?: AbortSignal): Promise<string> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason);
+      return;
+    }
     const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error('Could not read local file'));
-    reader.readAsDataURL(blob);
+    const cleanup = () => signal?.removeEventListener('abort', abort);
+    const abort = () => {
+      reader.abort();
+      cleanup();
+      reject(signal?.reason || new DOMException('Media read cancelled', 'AbortError'));
+    };
+    reader.onload = () => {
+      cleanup();
+      resolve(String(reader.result));
+    };
+    reader.onerror = () => {
+      cleanup();
+      reject(reader.error || new Error('Could not read local file'));
+    };
+    reader.onabort = () => {
+      cleanup();
+      reject(signal?.reason || new DOMException('Media read cancelled', 'AbortError'));
+    };
+    signal?.addEventListener('abort', abort, { once: true });
+    try {
+      reader.readAsDataURL(blob);
+    } catch (error) {
+      cleanup();
+      reject(error);
+    }
   });
 }
 

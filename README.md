@@ -76,6 +76,8 @@ Projects pulled on another device keep every media reference. Permanent project-
 
 Cloud saves use server revisions and workspace generation IDs. Expiry rotates the generation; a stale client cannot recreate deleted content. After expiry, deliberately create a new local copy and authorize saving it to the new workspace. No automatic cloud resurrection occurs.
 
+First-open preview media reads recover automatically from transient file-read errors while preserving readable images and original files. See [media loading and recovery verification](docs/MEDIA_LOADING.md).
+
 ## Retention
 
 The server clock is authoritative. All stored timestamps are UTC; the UI displays local time and exact expiration/eligibility dates.

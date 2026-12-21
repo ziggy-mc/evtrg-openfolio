@@ -1,21 +1,31 @@
 import { useEffect, useState } from 'react';
 import { api } from '../cloud';
-import { getProject, preference, previewAssets } from '../storage';
+import { getProject, preference, loadPreviewAssets, type PreviewAssetCache } from '../storage';
 import { previewGrantKey, type PreviewGrant } from '../private-preview';
 import { renderProject } from '../../../../packages/shared/src/render';
 export default function PrivatePreviewPage({ id }: { id: string }) {
   const [html, setHtml] = useState(''),
-    [error, setError] = useState('');
+    [error, setError] = useState(''),
+    [unreadableMedia, setUnreadableMedia] = useState<string[]>([]);
   useEffect(() => {
     let active = true,
       version = 0,
       verifiedAt = 0,
       grant: PreviewGrant | undefined;
     let timer: ReturnType<typeof setTimeout>;
+    let mediaRetry: ReturnType<typeof setTimeout>,
+      mediaController: AbortController | undefined,
+      attempts = 0;
+    const mediaCache: PreviewAssetCache = new Map();
     const load = async (authenticate = false, hide = false) => {
       const request = ++version;
+      clearTimeout(mediaRetry);
+      mediaController?.abort();
+      const controller = new AbortController();
+      mediaController = controller;
       if (hide) {
         setHtml('');
+        setUnreadableMedia([]);
         grant = undefined;
       }
       try {
@@ -40,17 +50,29 @@ export default function PrivatePreviewPage({ id }: { id: string }) {
           );
         const project = await getProject(grant.projectId);
         if (!project) throw new Error('The local project is unavailable in this browser.');
-        const urls = await previewAssets(project);
+        const media = await loadPreviewAssets(project, {
+          signal: controller.signal,
+          cache: mediaCache,
+        });
         const nonce = document.querySelector<HTMLMetaElement>('meta[name=preview-nonce]')?.content;
-        const result = renderProject(project, urls, true, nonce);
+        const result = renderProject(project, media.urls, true, nonce);
         if (active && request === version) {
           setHtml(result.html);
           setError('');
+          setUnreadableMedia(media.unreadable.map((meta) => meta.name));
           document.title = `${project.title} — Private preview`;
+          if (media.unreadable.length)
+            mediaRetry = setTimeout(
+              () => void load(),
+              Math.min(4000, 250 * 2 ** Math.min(attempts++, 4)),
+            );
+          else attempts = 0;
         }
       } catch (e) {
         if (active && request === version) {
           grant = undefined;
+          mediaCache.clear();
+          setUnreadableMedia([]);
           setHtml('');
           setError(e instanceof Error ? e.message : 'Private preview unavailable.');
           document.title = 'Private preview unavailable';
@@ -70,6 +92,10 @@ export default function PrivatePreviewPage({ id }: { id: string }) {
     const offline = () => {
       ++version;
       grant = undefined;
+      mediaController?.abort();
+      clearTimeout(mediaRetry);
+      mediaCache.clear();
+      setUnreadableMedia([]);
       setHtml('');
       setError('Reconnect to verify your account before viewing this private preview.');
     };
@@ -94,6 +120,8 @@ export default function PrivatePreviewPage({ id }: { id: string }) {
       active = false;
       ++version;
       clearTimeout(timer);
+      clearTimeout(mediaRetry);
+      mediaController?.abort();
       clearInterval(interval);
       accounts?.close();
       projects?.close();
@@ -115,6 +143,11 @@ export default function PrivatePreviewPage({ id }: { id: string }) {
           Refresh preview
         </button>
       </nav>
+      {!!unreadableMedia.length && (
+        <p role="status" className="inline-notice">
+          Reading local media; retrying automatically: {unreadableMedia.join(', ')}.
+        </p>
+      )}
       {html ? (
         <iframe
           title="Your private website preview"
