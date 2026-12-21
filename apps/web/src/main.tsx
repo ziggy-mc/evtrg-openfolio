@@ -1000,7 +1000,7 @@ function App() {
           <div>
             <Link to="/privacy">Privacy</Link>
             <Link to="/availability">Service availability</Link>
-            <a href="https://github.com/ziggy-mc/websitebuilder" target="_blank" rel="noreferrer">
+            <a href="https://github.com/ziggy-mc/evtrg-openfolio" target="_blank" rel="noreferrer">
               Source code <ExternalLink size={12} />
             </a>
           </div>
