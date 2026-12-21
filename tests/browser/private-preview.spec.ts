@@ -1,3 +1,4 @@
+import { createGuest } from './ux-helpers';
 import { test, expect, type Page } from '@playwright/test';
 import { cloudFixture } from './cloud-fixture';
 test.use({ trace: 'off' });
@@ -18,6 +19,8 @@ async function openPrivate(page: Page) {
 test('Dashboard stays visible on public pages and in the builder on desktop and mobile', async ({
   page,
 }) => {
+  await createGuest(page);
+  await page.getByRole('button', { name: 'Dashboard', exact: true }).click();
   for (const width of [320, 390, 768, 1024, 1440]) {
     await page.setViewportSize({ width, height: 844 });
     await page.goto('/features');
@@ -31,8 +34,7 @@ test('Dashboard stays visible on public pages and in the builder on desktop and 
       true,
     );
   }
-  await page.goto('/');
-  await page.getByRole('button', { name: 'Continue as Guest' }).click();
+  await createGuest(page);
   for (const width of [320, 390, 768, 1440]) {
     await page.setViewportSize({ width, height: 844 });
     await expect(page.getByRole('button', { name: 'Dashboard', exact: true })).toBeVisible();
@@ -76,8 +78,7 @@ test('private URL renders latest local bytes, denies copied links, updates, revo
     await other.addCookies([await fixture.session('private-preview-other')]);
     await freshOwner.addCookies([await fixture.session(user)]);
     const editor = await owner.newPage();
-    await editor.goto(fixture.origin);
-    await editor.getByRole('button', { name: 'Continue as Guest' }).click();
+    await createGuest(editor, fixture.origin);
     await editor
       .getByLabel('Upload Profile picture', { exact: true })
       .setInputFiles('tests/fixtures/square.png');

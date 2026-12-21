@@ -1,3 +1,4 @@
+import { createGuest, selectCategory } from './ux-helpers';
 import { test, expect, type Page } from '@playwright/test';
 import { cloudFixture } from './cloud-fixture';
 test.use({ trace: 'off' });
@@ -8,13 +9,11 @@ test.beforeAll(async () => {
 test.afterAll(async () => {
   await fixture?.close();
 });
-const category = (page: Page, name: string) =>
-  page
-    .getByRole('navigation', { name: 'Editor categories' })
-    .getByRole('button', { name, exact: true });
+const category = (page: import('@playwright/test').Page, name: string) => ({
+  click: () => selectCategory(page, name),
+});
 async function seed(page: Page, cloud = false) {
-  await page.goto(fixture.origin);
-  await page.getByRole('button', { name: 'Continue as Guest' }).click();
+  await createGuest(page, fixture.origin);
   await page
     .getByLabel('Upload Profile picture', { exact: true })
     .setInputFiles('tests/fixtures/square.png');
@@ -74,7 +73,10 @@ for (const cloud of [false, true])
       if (cloud) await target.goto(`${fixture.origin}/dashboard`);
       await transientFirstRead(target);
       await target
-        .getByRole('button', { name: cloud ? 'Open project' : 'Edit My new space', exact: true })
+        .getByRole('button', {
+          name: cloud ? /^Open Editor · cloud project / : 'Open Editor My new space preview',
+          exact: true,
+        })
         .click();
       const frame = target.frameLocator('iframe[title="Your website live preview"]');
       await expect(frame.locator('.background img')).toHaveJSProperty('naturalWidth', 256, {
@@ -103,7 +105,9 @@ test('private preview also retries its first media read without discarding autho
     await context.addCookies([await fixture.session('private-media-first-read')]);
     const page = await context.newPage();
     await seed(page);
-    await page.getByRole('button', { name: 'Edit My new space', exact: true }).click();
+    await page
+      .getByRole('button', { name: 'Open Editor My new space preview', exact: true })
+      .click();
     await page.getByRole('button', { name: 'Open private preview', exact: true }).click();
     await page.getByRole('button', { name: 'Allow local preview', exact: true }).click();
     await context.addInitScript(blockFirstNativeRead);

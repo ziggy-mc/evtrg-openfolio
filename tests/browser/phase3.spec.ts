@@ -1,3 +1,4 @@
+import { createGuest, selectCategory, openProjectMenu, reveal } from './ux-helpers';
 import { test, expect, type Page } from '@playwright/test';
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -10,23 +11,16 @@ const png = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aEtEAAAAASUVORK5CYII=',
   'base64',
 );
-const workspace = (page: Page, name: string) =>
-  page
-    .getByRole('navigation', { name: 'Editor categories' })
-    .getByRole('button', { name, exact: true });
-const category = (page: Page, name: string) =>
-  page
-    .getByRole('navigation', { name: 'Editor categories' })
-    .getByRole('button', { name, exact: true });
+const workspace = (page: Page, name: string) => category(page, name);
+const category = (page: import('@playwright/test').Page, name: string) => ({
+  click: () => selectCategory(page, name),
+});
 const upload = (page: Page, label: string, name = 'square.png') =>
   page
     .getByLabel(`Upload ${label}`, { exact: true })
     .setInputFiles({ name, mimeType: 'image/png', buffer: png });
-async function guest(page: Page, url = '/') {
-  await page.goto(url);
-  await page.getByRole('button', { name: 'Continue as Guest' }).click();
-  if ((page.viewportSize()?.width || 1000) < 761) await category(page, 'Profile').click();
-  await expect(page.getByLabel('Display name', { exact: true })).toBeVisible();
+async function guest(page: import('@playwright/test').Page, url = '/') {
+  await createGuest(page, url);
 }
 async function exportFiles(page: Page, filename: string, target = 'none') {
   await page.getByRole('button', { name: 'Export Website', exact: true }).click();
@@ -109,7 +103,8 @@ test('latest metadata, custom source and favicon survive standalone export and b
     server?.kill();
   }
   await page.getByRole('button', { name: 'Dashboard' }).click();
-  await page.getByRole('button', { name: /Download Project Backup My new space/ }).click();
+  await openProjectMenu(page);
+  await page.getByRole('menuitem', { name: /Download Project Backup My new space/ }).click();
   const backupDownload = page.waitForEvent('download');
   await page
     .getByRole('dialog')
@@ -168,7 +163,7 @@ test('automatic cloud saves cross profiles, survive offline refresh, and reconci
       .toBeTruthy();
     const remote = await second.newPage();
     await remote.goto(`${fixture.origin}/dashboard`);
-    await remote.getByRole('button', { name: 'Open project', exact: true }).click();
+    await remote.getByRole('button', { name: /^Open Editor · cloud project / }).click();
     await expect(remote.getByLabel('Display name', { exact: true })).toHaveValue(
       'Cloud version one',
     );
@@ -203,8 +198,9 @@ test('automatic cloud saves cross profiles, survive offline refresh, and reconci
       'Offline draft restored',
     );
     await page.getByRole('button', { name: 'Dashboard' }).click();
-    await expect(page.locator('.project-tile')).toHaveCount(1);
-    await page.getByRole('button', { name: 'Open project', exact: true }).click();
+    await expect(page.locator('.cloud-project')).toHaveCount(1);
+    await expect(page.locator('.project-tile')).toHaveCount(0);
+    await page.getByRole('button', { name: /^Open Editor · cloud project / }).click();
     await expect(page.getByLabel('Display name', { exact: true })).toHaveValue(
       'Offline draft restored',
     );
@@ -213,7 +209,7 @@ test('automatic cloud saves cross profiles, survive offline refresh, and reconci
     ).toBe(revision);
     // Other profile pulls latest, then both make independent edits.
     await remote.getByRole('button', { name: 'Dashboard' }).click();
-    await remote.getByRole('button', { name: 'Open project', exact: true }).click();
+    await remote.getByRole('button', { name: /^Open Editor · cloud project / }).click();
     await expect(remote.getByLabel('Display name', { exact: true })).toHaveValue(
       'Offline draft restored',
     );
@@ -239,12 +235,12 @@ test('automatic cloud saves cross profiles, survive offline refresh, and reconci
       { timeout: 20000 },
     );
     await page.getByRole('button', { name: 'Dashboard' }).click();
-    await page.getByRole('button', { name: 'Open project', exact: true }).click();
+    await page.getByRole('button', { name: /^Open Editor · cloud project / }).click();
     await expect(page.getByLabel('Display name', { exact: true })).toHaveValue(
       'Other device final',
     );
     await page.getByRole('button', { name: 'Dashboard' }).click();
-    await expect(page.locator('.project-tile')).toHaveCount(2);
+    await expect(page.locator('.project-tile')).toHaveCount(1);
     expect((await fixture.store.accounts.findOne({ _id: 'sync-journey' }))!.projects).toHaveLength(
       1,
     );
@@ -259,6 +255,7 @@ test('mobile navigation, search, metadata, dialogs and numeric dimensions remain
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await guest(page);
+  await page.getByRole('button', { name: 'Categories', exact: true }).click();
   await page.getByLabel('Search settings').fill('blur');
   await page.getByRole('button', { name: 'Glass blur layout', exact: true }).click();
   await expect(page.getByLabel('Glass blur', { exact: true })).toBeVisible();
@@ -389,7 +386,9 @@ test('square GIF and video backgrounds cover tall mobile pages through scrolling
   await expect(frame.locator('.background img')).toHaveCSS('object-fit', 'contain');
   await page.getByLabel('Background sizing', { exact: true }).selectOption('stretch');
   await expect(frame.locator('.background img')).toHaveCSS('object-fit', 'fill');
-  await page.getByLabel('Background behavior', { exact: true }).selectOption('scroll');
+  await (
+    await reveal(page.getByLabel('Background behavior', { exact: true }))
+  ).selectOption('scroll');
   await expect(frame.locator('.background')).toHaveCSS('position', 'absolute');
   await expect
     .poll(() =>
@@ -412,7 +411,9 @@ test('square GIF and video backgrounds cover tall mobile pages through scrolling
   await page
     .getByLabel('Upload Background file', { exact: true })
     .setInputFiles('tests/fixtures/background.webm');
-  await page.getByLabel('Background behavior', { exact: true }).selectOption('fixed');
+  await (
+    await reveal(page.getByLabel('Background behavior', { exact: true }))
+  ).selectOption('fixed');
   await expect(frame.locator('.background video')).toHaveAttribute('playsinline', '');
   await expect
     .poll(() =>
@@ -467,16 +468,17 @@ test('asset quota fallback, missing files, shared copies and versioned replaceme
       sharedId = account.projects[0].document.config.profile.avatar!;
     const remote = await second.newPage();
     await remote.goto(`${fixture.origin}/dashboard`);
-    await remote.getByRole('button', { name: 'Open project', exact: true }).click();
+    await remote.getByRole('button', { name: /^Open Editor · cloud project / }).click();
     await workspace(remote, 'Assets').click();
     await expect(
       remote.locator('.editor-asset').filter({ hasText: 'local-two.png' }),
     ).toContainText('Unavailable on this device');
     await page.getByRole('button', { name: 'Dashboard' }).click();
+    await page.locator('.cloud-project .action-menu').first().locator('summary').click();
     await page
       .locator('.cloud-project')
       .first()
-      .getByRole('button', { name: 'Duplicate', exact: true })
+      .getByRole('menuitem', { name: 'Duplicate', exact: true })
       .click();
     await expect
       .poll(
@@ -488,7 +490,7 @@ test('asset quota fallback, missing files, shared copies and versioned replaceme
     await page
       .locator('.cloud-project')
       .first()
-      .getByRole('button', { name: 'Open project', exact: true })
+      .getByRole('button', { name: /^Open Editor · cloud project / })
       .click();
     await workspace(page, 'Assets').click();
     page.on('dialog', (dialog) => void dialog.accept());
@@ -538,7 +540,7 @@ test('asset quota fallback, missing files, shared copies and versioned replaceme
     await remote
       .locator('.cloud-project')
       .last()
-      .getByRole('button', { name: 'Open project', exact: true })
+      .getByRole('button', { name: /^Open Editor · cloud project / })
       .click();
     await workspace(remote, 'Assets').click();
     await remote.evaluate(() => navigator.serviceWorker.ready.then(() => true));

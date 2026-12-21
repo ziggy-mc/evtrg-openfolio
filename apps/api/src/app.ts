@@ -46,7 +46,7 @@ export function createApp(config: AppConfig, store?: Store) {
           defaultSrc: ["'self'"],
           scriptSrc: ["'self'", (_req, res) => `'nonce-${(res as Response).locals.previewNonce}'`],
           styleSrc: ["'self'", "'unsafe-inline'"],
-          imgSrc: ["'self'", 'data:', 'blob:'],
+          imgSrc: ["'self'", 'data:', 'blob:', 'https://cdn.discordapp.com'],
           mediaSrc: ["'self'", 'data:', 'blob:'],
           fontSrc: ["'self'", 'data:', 'blob:'],
           frameSrc: [
@@ -205,7 +205,7 @@ export function createApp(config: AppConfig, store?: Store) {
         'Discord did not complete sign-in. Please try again.',
       );
     const token = z.object({ access_token: z.string() }).parse(await response.json());
-    let user: { id: string; username: string };
+    let user: { id: string; username: string; avatar: string | null };
     try {
       const r = await fetch('https://discord.com/api/users/@me', {
         headers: { Authorization: `Bearer ${token.access_token}` },
@@ -213,7 +213,15 @@ export function createApp(config: AppConfig, store?: Store) {
       });
       if (!r.ok) throw new Error();
       user = z
-        .object({ id: z.string().regex(/^\d{1,30}$/), username: z.string().max(100) })
+        .object({
+          id: z.string().regex(/^\d{1,30}$/),
+          username: z.string().max(100),
+          avatar: z
+            .string()
+            .regex(/^(a_)?[a-f0-9]{32}$/)
+            .nullable()
+            .default(null),
+        })
         .parse(await r.json());
     } finally {
       await fetch('https://discord.com/api/oauth2/token/revoke', {
@@ -231,6 +239,8 @@ export function createApp(config: AppConfig, store?: Store) {
     await store!.account(user.id, user.username);
     await store!.expire(user.id);
     await store!.mutate(user.id, (a) => {
+      a.name = user.username;
+      a.avatar = user.avatar;
       a.retention = deliberateReturn(a.retention, Date.now(), config.normalDays);
     });
     const raw = randomBytes(32).toString('hex');
@@ -256,6 +266,9 @@ export function createApp(config: AppConfig, store?: Store) {
   });
   const describe = async (a: Account, s: Session) => ({
     name: a.name,
+    avatarUrl: a.avatar
+      ? `https://cdn.discordapp.com/avatars/${a._id}/${a.avatar}.${a.avatar.startsWith('a_') ? 'gif' : 'png'}?size=80`
+      : undefined,
     csrf: s.csrf,
     generation: a.generation,
     consent: a.consent,

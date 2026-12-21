@@ -18,7 +18,7 @@ npm run setup
 npm run dev
 ```
 
-Open **http://localhost:3000**. Choose **Continue as Guest**. With no MongoDB URI or Discord credentials, the complete local editor, templates, imports, and exports work normally. Setup writes a private, ignored `.env`; you can also copy `.env.example`. Never commit secrets.
+Open **http://localhost:3000**. Choose **Start Building → Continue as Guest**, then **Create a website**. With no MongoDB URI or Discord credentials, the complete local editor, templates, imports, and exports work normally. Setup writes a private, ignored `.env`; you can also copy `.env.example`. Never commit secrets.
 
 ```sh
 npm run typecheck
@@ -44,6 +44,14 @@ The built application and API are served together on port **3001**. In developme
 - Optional Discord `identify` authentication, expiring MongoDB sessions, explicit cloud consent, cross-device retrieval, optimistic revisions, local conflict copies, hybrid asset synchronization and missing-file placeholders.
 - Atomic per-account cloud quotas, private filesystem assets, normal and extended retention, stale-client generation protection, account deletion, and a resumable cleanup worker.
 
+## Navigation and everyday editing
+
+Start Building offers **Stay Local** and **Bring It Along**, with the same creative tools. Returning guests see Dashboard and direct Discord Sign In; signed-in users get an avatar menu for Account Settings and Log Out. The guest choice is a local browser preference. Navigation saves the active local draft before leaving the editor.
+
+Editor categories use grouped vertical navigation on desktop and a Categories list on tablet/phone. Advanced settings expand when needed, and settings search opens the relevant control. Dashboard cards show actual saved previews, storage status, and a prominent Open Editor action, with export, backup, and management actions in a compact menu. Cached cloud projects remain available during temporary network failures.
+
+See the [UI refinement and verification report](docs/UX_REFINEMENT.md) for the reviewed journeys and remaining limitations.
+
 ## Discord and MongoDB
 
 1. Run MongoDB 7 or newer locally, on a private network, or using the included Compose configuration. A single server suffices; transactions and a replica set are not needed because quota and revision updates share one atomic account document.
@@ -51,7 +59,7 @@ The built application and API are served together on port **3001**. In developme
 3. Create an application at the [Discord Developer Portal](https://discord.com/developers/applications). Under OAuth2, add the exact `DISCORD_CALLBACK_URL`, e.g. `https://builder.example.com/api/auth/discord/callback`. Copy the client ID and secret into `.env`.
 4. Set `APP_URL=https://builder.example.com`, set `NODE_ENV=production`, and generate a unique `SESSION_SECRET` of at least 32 characters (`npm run setup` does this). Run behind HTTPS. Set `TRUST_PROXY` to the exact trusted proxy hop count; normally 1 for a single local reverse proxy.
 
-Only `identify` is requested. No email, guilds, friends, connections, or messages are requested. Access/refresh tokens are never stored. Token revocation is attempted immediately after retrieving the Discord identity. OAuth uses a signed, HttpOnly, short-lived state cookie; sessions use cryptographically random tokens with only hashes in MongoDB. Production session cookies are Secure, HttpOnly, SameSite=Lax, and `__Host-` prefixed. State-changing requests require both the configured Origin and a per-session CSRF token. Session lifetime is fixed, not extended by polling.
+Only `identify` is requested. No email, guilds, friends, connections, or messages are requested. Access/refresh tokens are never stored. The authorized name and avatar reference refresh on renewed authentication; the browser displays the CDN image without storing a separate image copy. A neutral avatar is used when unavailable. Token revocation is attempted immediately after retrieving the Discord identity. OAuth uses a signed, HttpOnly, short-lived state cookie; sessions use cryptographically random tokens with only hashes in MongoDB. Production session cookies are Secure, HttpOnly, SameSite=Lax, and `__Host-` prefixed. State-changing requests require both the configured Origin and a per-session CSRF token. Session lifetime is fixed, not extended by polling.
 
 ## Local and cloud storage
 

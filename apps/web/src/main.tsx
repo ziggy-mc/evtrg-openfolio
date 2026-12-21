@@ -1,5 +1,7 @@
 import { registerSW } from 'virtual:pwa-register';
 import { flushProject } from './flush';
+import { GlobalNavigation } from './components/GlobalNavigation';
+import { LocalProjectCard } from './components/LocalProjectCard';
 import { CloudProjects } from './components/CloudProjects';
 import { startAutoSync } from './sync';
 import { Notifications, type Notice } from './components/Notifications';
@@ -15,13 +17,10 @@ import {
   Upload,
   Layers,
   Leaf,
-  Menu,
   X,
-  Copy,
   Trash2,
   Cloud,
   HardDrive,
-  Settings,
   ExternalLink,
   Check,
   ShieldCheck,
@@ -34,9 +33,9 @@ import { branding } from '../../../packages/shared/src/branding';
 import { newProject, type LocalProject } from '../../../packages/shared/src/schema';
 import { renderProject } from '../../../packages/shared/src/render';
 import * as storage from './storage';
-import { api, type Account, type ServerConfig, pullProject } from './cloud';
+import { api, type Account, type ServerConfig, pullProject, CloudError } from './cloud';
 import { importProject } from './archive';
-import { readableBytes, safeExport } from './actions';
+import { readableBytes } from './actions';
 import './style.css';
 const Editor = lazy(() => import('./Editor'));
 const PrivatePreviewPage = lazy(() => import('./components/PrivatePreviewPage'));
@@ -47,7 +46,7 @@ class Boundary extends React.Component<{ children: React.ReactNode }, { error: s
   }
   render() {
     return this.state.error ? (
-      <main className="document">
+      <main id="main-content" tabIndex={-1} className="document">
         <h1>Something interrupted the builder.</h1>
         <p>{this.state.error}</p>
         <p>
@@ -63,7 +62,14 @@ class Boundary extends React.Component<{ children: React.ReactNode }, { error: s
 }
 function App() {
   const [path, setPath] = useState(location.pathname),
-    [menu, setMenu] = useState(false),
+    [authLoading, setAuthLoading] = useState(true),
+    [guest, setGuest] = useState(() => {
+      try {
+        return localStorage.getItem('openfolio-guest') === 'true';
+      } catch {
+        return false;
+      }
+    }),
     [message, setMessage] = useState<Notice>(),
     [projects, setProjects] = useState<LocalProject[]>([]),
     [account, setAccount] = useState<Account>(),
@@ -105,11 +111,26 @@ function App() {
       notify,
     );
   }, [account?.generation, account?.consent]);
-  const navigate = (to: string) => {
-    history.pushState({}, '', to);
-    setPath(to);
-    setMenu(false);
-    window.scrollTo(0, 0);
+  const rememberGuest = () => {
+    setGuest(true);
+    try {
+      localStorage.setItem('openfolio-guest', 'true');
+    } catch {
+      /* Local editing still works without preferences. */
+    }
+  };
+  const navigate = (to: string, replace = false) => {
+    void flushProject()
+      .then(async () => {
+        if (to === '/dashboard') await refresh();
+        if (location.pathname !== to) {
+          if (replace) history.replaceState({}, '', to);
+          else history.pushState({}, '', to);
+        }
+        setPath(to);
+        window.scrollTo(0, 0);
+      })
+      .catch((e) => notify(`Save before leaving failed: ${e.message}`));
   };
   const refresh = async () => {
     setProjects(await storage.listProjects());
@@ -117,8 +138,8 @@ function App() {
   const refreshAccount = async () => {
     try {
       setAccount(await api<Account>('/me'));
-    } catch {
-      setAccount(undefined);
+    } catch (error) {
+      if (error instanceof CloudError && error.status === 401) setAccount(undefined);
     }
   };
   const openProject = async (p: LocalProject) => {
@@ -146,9 +167,18 @@ function App() {
     }
   };
   useEffect(() => {
-    const pop = () => setPath(location.pathname);
+    const pop = () => {
+      void flushProject()
+        .then(refresh)
+        .then(() => setPath(location.pathname))
+        .catch((e) => notify(e.message));
+    };
     window.addEventListener('popstate', pop);
-    void refresh().catch((e) => notify(`Local storage could not be opened: ${e.message}`));
+    void refresh()
+      .then(async () => {
+        if ((await storage.listProjects()).length) rememberGuest();
+      })
+      .catch((e) => notify(`Local storage could not be opened: ${e.message}`));
     void storage.preference('storage-warning-dismissed', false).then((v) => setStorageWarning(!v));
     void api<ServerConfig>('/config')
       .then(async (s) => {
@@ -156,7 +186,8 @@ function App() {
         document.title = `${s.branding.name} — ${branding.tagline}`;
         if (s.cloud) await refreshAccount();
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => setAuthLoading(false));
     const reconnect = () => {
       void api<ServerConfig>('/config')
         .then(async (s) => {
@@ -166,9 +197,11 @@ function App() {
         .catch(() => undefined);
     };
     window.addEventListener('online', reconnect);
+    window.addEventListener('focus', reconnect);
     return () => {
       window.removeEventListener('popstate', pop);
       window.removeEventListener('online', reconnect);
+      window.removeEventListener('focus', reconnect);
     };
   }, []);
   useEffect(() => {
@@ -178,6 +211,7 @@ function App() {
         .catch((e) => notify(e.message));
   }, [path, account?.csrf]);
   const create = async (preset = 'minimal') => {
+    rememberGuest();
     const p = newProject('My new space', preset);
     await storage.saveProject(p);
     await storage.requestPersistence();
@@ -187,6 +221,7 @@ function App() {
   const importFile = async (file: File) => {
     await run(async () => {
       const p = await importProject(file);
+      rememberGuest();
       await refresh();
       navigate(`/builder/${p.id}`);
       notify('Backup imported as a new local project.');
@@ -212,6 +247,19 @@ function App() {
   };
   const editorId = path.startsWith('/builder/') ? path.split('/')[2] : undefined;
   const selected = projects.find((p) => p.id === editorId);
+  const deviceProjects = projects.filter(
+    (p) =>
+      !account ||
+      p.cloud?.generation !== account.generation ||
+      !account.projects.some((remote) => remote.id === p.id),
+  );
+  useEffect(() => {
+    document.body.classList.toggle('editing-project', !!editorId);
+    return () => document.body.classList.remove('editing-project');
+  }, [editorId]);
+  useEffect(() => {
+    if (!authLoading && (account || guest) && path === '/signin') navigate('/dashboard', true);
+  }, [authLoading, account?.csrf, guest, path]);
   useEffect(() => {
     if (!editorId || selected || !account?.projects.some((p) => p.id === editorId)) return;
     void pullProject(editorId, account)
@@ -231,7 +279,7 @@ function App() {
       className={className}
       href={to}
       onClick={(e) => {
-        if (!e.ctrlKey && !e.metaKey) {
+        if (e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) {
           e.preventDefault();
           navigate(to);
         }
@@ -242,39 +290,29 @@ function App() {
   );
   return (
     <>
-      {!editorId && (
-        <header className="site-header">
-          <Link to="/" className="brand">
-            <span className="brand-symbol">
-              <Layers size={21} />
-            </span>
-            {server?.branding.name || branding.name}
-            <span className="beta">FREE & OPEN</span>
-          </Link>
-          <nav className={menu ? 'open' : ''}>
-            <Link to="/features">Features</Link>
-            <Link to="/templates">Templates</Link>
-            <Link to="/docs">
-              Self-hosting guide <ArrowUpRight size={13} />
-            </Link>
-          </nav>
-          <div className="header-actions">
-            <Link to="/dashboard" className="button outline small dashboard-shortcut">
-              <Layers size={15} /> Dashboard
-            </Link>
-            <Link to="/signin" className="button dark small">
-              {account ? 'Account' : 'Start building'} <ArrowUpRight size={15} />
-            </Link>
-            <button
-              className="icon-button mobile-menu"
-              aria-label="Toggle navigation"
-              onClick={() => setMenu(!menu)}
-            >
-              {menu ? <X /> : <Menu />}
-            </button>
-          </div>
-        </header>
-      )}
+      <a className="skip-link" href={editorId ? '#editor-main' : '#main-content'}>
+        Skip to content
+      </a>
+      <GlobalNavigation
+        account={account}
+        loading={authLoading}
+        guest={guest}
+        compact={!!editorId}
+        name={server?.branding.name}
+        discord={!!server?.discord}
+        navigate={navigate}
+        logout={() =>
+          void run(async () => {
+            if (!account) return;
+            await flushProject();
+            await api('/logout', { method: 'POST' }, account);
+            setAccount(undefined);
+            rememberGuest();
+            navigate('/dashboard');
+            notify('Signed out. Local projects are still here.');
+          })
+        }
+      />
       {updateReady && (
         <div className="update-notice" role="status">
           <span>A new builder version is ready.</span>
@@ -317,7 +355,7 @@ function App() {
             />
           </Suspense>
         ) : (
-          <main className="document">
+          <main id="main-content" tabIndex={-1} className="document">
             <h1>Opening your project</h1>
             <p>
               Open this project from your cloud workspace, or import a backup if it is stored
@@ -328,7 +366,7 @@ function App() {
         )
       ) : path === '/' ? (
         <>
-          <main>
+          <main id="main-content" tabIndex={-1}>
             <section className="hero">
               <div className="hero-copy">
                 <div className="eyebrow">
@@ -347,8 +385,17 @@ function App() {
                   <br className="desktop-only" /> Make it yours. Take it anywhere. Keep it forever.
                 </p>
                 <div className="hero-actions">
-                  <button className="button dark" onClick={() => void run(() => create())}>
-                    Continue as Guest <ArrowUpRight size={19} />
+                  <button
+                    className="button dark"
+                    disabled={authLoading}
+                    onClick={() => navigate(guest || account ? '/dashboard' : '/signin')}
+                  >
+                    {authLoading
+                      ? 'Checking session…'
+                      : guest || account
+                        ? 'Open Dashboard'
+                        : 'Start Building'}{' '}
+                    <ArrowUpRight size={19} />
                   </button>
                   <Link to="/templates" className="text-link">
                     Explore templates <ArrowRight size={17} />
@@ -506,15 +553,24 @@ function App() {
                 <br />
                 <em>a little more you.</em>
               </h2>
-              <button className="button lime" onClick={() => void run(() => create())}>
-                Build your space <ArrowUpRight size={18} />
+              <button
+                className="button lime"
+                disabled={authLoading}
+                onClick={() => navigate(guest || account ? '/dashboard' : '/signin')}
+              >
+                {authLoading
+                  ? 'Checking session…'
+                  : guest || account
+                    ? 'Open Dashboard'
+                    : 'Start Building'}{' '}
+                <ArrowUpRight size={18} />
               </button>
               <p>Free tools. Real ownership. A fresh start.</p>
             </section>
           </main>
         </>
       ) : path === '/templates' ? (
-        <main className="page">
+        <main id="main-content" tabIndex={-1} className="page">
           <div className="eyebrow">MAKE A LITTLE SPACE</div>
           <h1>
             A starting point,
@@ -541,66 +597,75 @@ function App() {
           </button>
         </main>
       ) : path === '/signin' ? (
-        <main className="signin page">
-          <div className="eyebrow">COME AS YOU ARE</div>
-          <h1>
-            Your space.
-            <br />
-            <em>Your choice.</em>
-          </h1>
-          <p className="lede">Everything you need to build is available without an account.</p>
-          <div className="signin-options">
-            <article>
-              <HardDrive size={28} />
-              <h2>Stay local.</h2>
-              <p>
-                Create, customize, and export. Your projects and media stay in this browser. No
-                sign-up. No uploads.
-              </p>
-              <button className="button dark" onClick={() => navigate('/dashboard')}>
-                Continue as Guest <ArrowUpRight size={18} />
-              </button>
-            </article>
-            <article>
-              <Cloud size={28} />
-              <h2>Bring it along.</h2>
-              <p>
-                Optional Discord sign-in adds cross-device storage: {server?.limits.projects || 3}{' '}
-                cloud projects and {readableBytes(server?.limits.assetBytes || 10485760)} for
-                assets. Cloud data expires after {server?.retention.normalDays || 7} days without
-                editing.
-              </p>
-              {account ? (
-                <button className="button outline" onClick={() => navigate('/account')}>
-                  Account settings <ArrowRight size={16} />
-                </button>
-              ) : server?.discord ? (
-                <a className="button outline" href="/api/auth/discord">
-                  Sign in with Discord <ArrowUpRight size={18} />
-                </a>
-              ) : (
-                <p className="inline-notice">
-                  {!server || server.cloudStatus === 'unavailable'
-                    ? 'The cloud backend is unavailable. Your local studio is fully available.'
-                    : 'Discord sign-in is not configured on this instance. The complete local studio is available.'}
+        account || authLoading ? (
+          <main id="main-content" tabIndex={-1} className="document" role="status">
+            Opening your workspace…
+          </main>
+        ) : (
+          <main id="main-content" tabIndex={-1} className="signin page">
+            <div className="eyebrow">COME AS YOU ARE</div>
+            <h1>How would you like to build?</h1>
+            <p className="lede">The same creative tools, with or without an account.</p>
+            <div className="signin-options">
+              <article>
+                <HardDrive size={28} />
+                <h2>Stay Local</h2>
+                <p>
+                  All customization tools. Projects and media saved on your device. Export a
+                  complete standalone website and keep editing without an account.
                 </p>
-              )}
-            </article>
-          </div>
-          <p className="fine-print">
-            Local storage can be lost when browser data is cleared, private browsing ends, or the
-            browser evicts it. Download regular ZIP backups.
-          </p>
-        </main>
+                <button
+                  className="button dark"
+                  onClick={() => {
+                    rememberGuest();
+                    navigate('/dashboard');
+                  }}
+                >
+                  Continue as Guest <ArrowUpRight size={18} />
+                </button>
+              </article>
+              <article>
+                <Cloud size={28} />
+                <h2>Bring It Along</h2>
+                <p>
+                  All customization tools, automatic project and asset sync across devices, and{' '}
+                  {readableBytes(server?.limits.assetBytes || 10485760)} of shared cloud asset
+                  storage.
+                </p>
+                <p className="retention-note">
+                  Cloud projects expire after {server?.retention.normalDays || 7} days without
+                  editing, unless protected by Extended Retention.
+                </p>
+                {account ? (
+                  <button className="button outline" onClick={() => navigate('/account')}>
+                    Account settings <ArrowRight size={16} />
+                  </button>
+                ) : server?.discord ? (
+                  <a className="button outline" href="/api/auth/discord">
+                    Sign in with Discord <ArrowUpRight size={18} />
+                  </a>
+                ) : (
+                  <p className="inline-notice">
+                    {!server || server.cloudStatus === 'unavailable'
+                      ? 'The cloud backend is unavailable. Your local studio is fully available.'
+                      : 'Discord sign-in is not configured on this instance. The complete local studio is available.'}
+                  </p>
+                )}
+              </article>
+            </div>
+            <p className="fine-print">
+              Local storage can be lost when browser data is cleared, private browsing ends, or the
+              browser evicts it. Download regular ZIP backups.
+            </p>
+          </main>
+        )
       ) : path === '/dashboard' ? (
-        <main className="page dashboard">
+        <main id="main-content" tabIndex={-1} className="page dashboard">
           <div className="row">
             <div>
               <div className="eyebrow">YOUR OWN LITTLE INTERNET</div>
-              <h1>
-                My workspace<span className="title-dot">.</span>
-              </h1>
-              <p className="lede">Pick up where you left off. Everything starts here.</p>
+              <h1>Your websites</h1>
+              <p className="lede">Open a project, start something new, or bring in a backup.</p>
             </div>
             <div className="actions">
               <label className="button outline">
@@ -617,7 +682,7 @@ function App() {
                 />
               </label>
               <button className="button dark" onClick={() => void run(() => create())}>
-                <Plus size={17} /> New project
+                <Plus size={17} /> Create a website
               </button>
             </div>
           </div>
@@ -643,122 +708,32 @@ function App() {
               </button>
             </div>
           )}
-          <div className="row workspace-label">
-            <h2>
-              <HardDrive size={18} /> On this device{' '}
-              <span className="count">{projects.length}</span>
-            </h2>
-            <span className="subtle">PRIVATE · LOCAL AUTOSAVE</span>
-          </div>
+          {(deviceProjects.length > 0 || !account?.projects.length) && (
+            <div className="row workspace-label">
+              <h2>
+                <HardDrive size={18} /> On this device{' '}
+                <span className="count">{deviceProjects.length}</span>
+              </h2>
+              <span className="subtle">Saved in this browser</span>
+            </div>
+          )}
+          {!deviceProjects.length && !account?.projects.length && (
+            <section className="dashboard-empty">
+              <Layers size={30} />
+              <h2>Your first website starts here</h2>
+              <p>Create a website or import a Project Backup. All tools are available locally.</p>
+            </section>
+          )}
           <div className="project-grid">
-            {projects.map((p) => (
-              <article className="project-tile" key={p.id}>
-                <button
-                  className="project-image"
-                  aria-label={`Edit ${p.title}`}
-                  onClick={() => void run(() => openProject(p))}
-                  style={{
-                    background: `linear-gradient(135deg,${p.config.background.color},${p.config.background.color2})`,
-                  }}
-                >
-                  <div
-                    style={{
-                      background: p.config.layout.cardColor,
-                      color: p.config.typography.color,
-                      borderRadius: Math.min(p.config.layout.radius, 20),
-                    }}
-                  >
-                    <span className="mini-avatar">{p.config.profile.name[0]}</span>
-                    <strong>{p.config.profile.name}</strong>
-                    <span>{p.config.profile.bio.slice(0, 55)}</span>
-                    <i />
-                    <i />
-                  </div>
-                  <span className="edit-overlay">
-                    Open studio <ArrowUpRight size={15} />
-                  </span>
-                </button>
-                <div className="project-info">
-                  <h3>{p.title}</h3>
-                  <p>
-                    {new Date(p.updatedAt).toLocaleDateString()}{' '}
-                    <span>· {p.cloud ? 'Cloud linked' : 'Local only'}</span>
-                  </p>
-                  <div className="tile-actions">
-                    <button onClick={() => void run(() => openProject(p))}>
-                      Edit <ArrowUpRight size={13} />
-                    </button>
-                    <button
-                      title="Download website ZIP"
-                      aria-label={`Export ${p.title}`}
-                      onClick={() => void run(() => safeExport(p))}
-                    >
-                      <Download size={16} />
-                    </button>
-                    <button
-                      aria-label={`Download Project Backup ${p.title}`}
-                      title="Download Project Backup"
-                      onClick={() => void run(() => safeExport(p, true))}
-                    >
-                      Project Backup
-                    </button>
-                    <button
-                      title="Duplicate project"
-                      aria-label={`Duplicate ${p.title}`}
-                      onClick={() =>
-                        void run(async () => {
-                          await storage.cloneProject(p);
-                          await refresh();
-                        })
-                      }
-                    >
-                      <Copy size={15} />
-                    </button>
-                    <button
-                      title="Rename project"
-                      aria-label={`Rename ${p.title}`}
-                      onClick={() =>
-                        void run(async () => {
-                          const title = window.prompt('Project name', p.title);
-                          if (title?.trim()) {
-                            await storage.saveProject({
-                              ...p,
-                              title: title.trim().slice(0, 100),
-                              updatedAt: new Date().toISOString(),
-                            });
-                            await refresh();
-                          }
-                        })
-                      }
-                    >
-                      <Settings size={15} />
-                    </button>
-                    <button
-                      title="Delete local project"
-                      aria-label={`Delete local ${p.title}`}
-                      onClick={() => {
-                        if (
-                          window.confirm(
-                            'Delete this project and its files from this device? Cloud copies and downloaded backups are separate.',
-                          )
-                        )
-                          void run(async () => {
-                            await storage.deleteProject(p.id);
-                            await refresh();
-                          });
-                      }}
-                    >
-                      <Trash2 size={15} />
-                    </button>
-                  </div>
-                </div>
-              </article>
+            {deviceProjects.map((p) => (
+              <LocalProjectCard
+                key={p.id}
+                project={p}
+                open={() => void run(() => openProject(p))}
+                run={run}
+                refresh={refresh}
+              />
             ))}
-            <button className="new-project-tile" onClick={() => void run(() => create())}>
-              <Plus size={28} />
-              <strong>Room for another idea.</strong>
-              <span>Create a local project</span>
-            </button>
           </div>
           <div className="cloud-panel">
             <div className="row">
@@ -772,9 +747,19 @@ function App() {
             {account ? (
               <>
                 <p className="fine-print">Application build {appBuild}</p>
-                <CloudSummary account={account} />
+                <details className="storage-summary">
+                  <summary>
+                    Storage & retention · {readableBytes(account.usedBytes)} /{' '}
+                    {readableBytes(account.limits.assetBytes)} · {account.projects.length}/
+                    {account.limits.projects} projects
+                  </summary>
+                  <CloudSummary account={account} />
+                </details>
                 <CloudProjects
                   account={account}
+                  cachedProjects={projects.filter(
+                    (p) => p.cloud?.generation === account.generation,
+                  )}
                   run={run}
                   refresh={async () => {
                     await refresh();
@@ -792,15 +777,15 @@ function App() {
               <p>
                 Sign in to carry up to {server?.limits.projects || 3} projects between devices. Your
                 local projects are unlimited.{' '}
-                <Link to="/signin">
-                  Explore optional sign-in <ArrowUpRight size={13} />
-                </Link>
+                <a href={server?.discord ? '/api/auth/discord' : '/signin'}>
+                  Sign In with Discord <ArrowUpRight size={13} />
+                </a>
               </p>
             )}
           </div>
         </main>
       ) : path === '/account' ? (
-        <main className="page account">
+        <main id="main-content" tabIndex={-1} className="page account">
           <div className="eyebrow">ONLY WHAT YOU NEED</div>
           <h1>
             Account & storage<span className="title-dot">.</span>
@@ -972,7 +957,14 @@ function App() {
           )}
         </main>
       ) : (
-        <DocumentPage path={path} Link={Link} create={() => void run(() => create())} />
+        <DocumentPage
+          path={path}
+          Link={Link}
+          create={() => {
+            rememberGuest();
+            navigate('/dashboard');
+          }}
+        />
       )}
       {!editorId && (
         <footer className="site-footer">
@@ -990,7 +982,9 @@ function App() {
           <div>
             <Link to="/features">Features</Link>
             <Link to="/templates">Templates</Link>
-            <Link to="/dashboard">Your projects</Link>
+            <Link to={guest || account ? '/dashboard' : '/signin'}>
+              {guest || account ? 'Dashboard' : 'Start Building'}
+            </Link>
           </div>
           <div>
             <Link to="/docs">Self-hosting</Link>
@@ -1195,7 +1189,7 @@ function DocumentPage({
         ],
         [
           'Optional cloud storage',
-          'Discord sign-in requests only identify. We store a Discord account identifier, display name, hashed expiring sessions, and the cloud content you explicitly choose to save. Discord tokens are discarded after sign-in and revocation is attempted. We do not request email, friends, guilds, messages, or connections.',
+          'Discord sign-in requests only identify. We store a Discord account identifier, display name, avatar reference (no separate image copy), hashed expiring sessions, and the cloud content you explicitly choose to save. Discord tokens are discarded after sign-in and revocation is attempted. We do not request email, friends, guilds, messages, or connections.',
         ],
         [
           'Private preview permissions',
@@ -1278,7 +1272,7 @@ function DocumentPage({
   const p = pages[path];
   if (!p)
     return (
-      <main className="document">
+      <main id="main-content" tabIndex={-1} className="document">
         <h1>This page wandered off.</h1>
         <Link to="/">
           Back to the beginning <ArrowRight size={16} />
@@ -1286,7 +1280,7 @@ function DocumentPage({
       </main>
     );
   return (
-    <main className="document">
+    <main id="main-content" tabIndex={-1} className="document">
       <div className="eyebrow">{p.eyebrow}</div>
       <h1>{p.title}</h1>
       <p className="lede">{p.intro}</p>

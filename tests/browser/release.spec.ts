@@ -1,3 +1,4 @@
+import { createGuest, selectCategory } from './ux-helpers';
 import { test, expect, type Page } from '@playwright/test';
 import { mkdir, readFile, writeFile, mkdtemp, rm } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
@@ -14,15 +15,11 @@ import {
 } from '../../packages/shared/src/deployment';
 test.use({ trace: 'off' });
 const run = promisify(execFile);
-const category = (page: Page, name: string) =>
-  page
-    .getByRole('navigation', { name: 'Editor categories' })
-    .getByRole('button', { name, exact: true });
-async function guest(page: Page, url = '/') {
-  await page.goto(url);
-  await page.getByRole('button', { name: 'Continue as Guest' }).click();
-  await category(page, 'Profile').click();
-  await expect(page.getByLabel('Display name', { exact: true })).toBeVisible();
+const category = (page: import('@playwright/test').Page, name: string) => ({
+  click: () => selectCategory(page, name),
+});
+async function guest(page: import('@playwright/test').Page, url = '/') {
+  await createGuest(page, url);
 }
 async function website(page: Page, target: DeploymentTargetId = 'none', name?: string) {
   await page.getByRole('button', { name: 'Export Website', exact: true }).click();
@@ -264,10 +261,14 @@ test('one navigation preserves the project, covers every category, search and mo
   ];
   for (const name of names) {
     await category(page, name).click();
-    await expect(category(page, name)).toHaveAttribute('aria-pressed', 'true');
     await expect(
       page
-        .getByRole('navigation', { name: 'Editor categories' })
+        .getByRole('navigation', { name: 'Editor categories', includeHidden: true })
+        .getByRole('button', { name, exact: true, includeHidden: true }),
+    ).toHaveAttribute('aria-pressed', 'true');
+    await expect(
+      page
+        .getByRole('navigation', { name: 'Editor categories', includeHidden: true })
         .locator('button[aria-pressed=true]'),
     ).toHaveCount(1);
     if (name === 'Sections')
@@ -281,9 +282,14 @@ test('one navigation preserves the project, covers every category, search and mo
       true,
     );
   }
+  await page.getByRole('button', { name: 'Categories', exact: true }).click();
   await page.getByLabel('Search settings').fill('blur');
   await page.getByRole('button', { name: 'Glass blur layout', exact: true }).click();
-  await expect(category(page, 'Layout')).toHaveAttribute('aria-pressed', 'true');
+  await expect(
+    page
+      .getByRole('navigation', { name: 'Editor categories', includeHidden: true })
+      .getByRole('button', { name: 'Layout', exact: true, includeHidden: true }),
+  ).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByLabel('Glass blur', { exact: true })).toBeFocused();
   await page
     .getByRole('group', { name: 'Editor view' })
@@ -294,7 +300,8 @@ test('one navigation preserves the project, covers every category, search and mo
     .getByRole('button', { name: 'Edit Layout', exact: true })
     .click();
   await expect(page.getByLabel('Glass blur', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: '← Sections', exact: true }).click();
+  await page.getByRole('button', { name: '← All categories', exact: true }).click();
+  await category(page, 'Overview').click();
   await expect(page.getByRole('heading', { name: 'Your canvas' })).toBeVisible();
   await category(page, 'Profile').click();
   await expect(page.getByLabel('Display name', { exact: true })).toHaveValue(

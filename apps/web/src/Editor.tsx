@@ -15,6 +15,12 @@ import {
   type ReactElement,
 } from 'react';
 import {
+  UserRound,
+  List,
+  SlidersHorizontal,
+  Sparkles,
+  Code2,
+  AlignLeft,
   ArrowUp,
   ArrowDown,
   ArrowUpRight,
@@ -245,6 +251,22 @@ export default function Editor({
     ),
     [settingsSearch, setSettingsSearch] = useState(''),
     [assetSearch, setAssetSearch] = useState('');
+  const [navGroups, setNavGroups] = useState<Record<string, boolean>>({
+    Customize: true,
+    'Appearance & effects': false,
+    'Project management': true,
+  });
+  const [disclosuresReady, setDisclosuresReady] = useState(false);
+  const disclosures = useRef<Record<string, boolean>>({});
+  useEffect(() => {
+    void storage
+      .preference<Record<string, boolean>>('editor-navigation-groups', {})
+      .then((v) => setNavGroups((old) => ({ ...old, ...v })));
+    void storage.preference<Record<string, boolean>>('editor-disclosures', {}).then((v) => {
+      disclosures.current = v;
+      setDisclosuresReady(true);
+    });
+  }, []);
   const leftTab = category === 'assets' ? 'assets' : category === 'code' ? 'source' : 'sections';
   const rightTab = ['background', 'layout', 'typography', 'footer'].includes(category)
     ? 'design'
@@ -386,6 +408,55 @@ export default function Editor({
           }
         : h,
     );
+  const layoutKeys = [
+    'width',
+    'mobileWidth',
+    'padding',
+    'gap',
+    'radius',
+    'borderWidth',
+    'shadow',
+    'glass',
+    'glow',
+  ] as const;
+  const layoutControl = (key: (typeof layoutKeys)[number]) => (
+    <Range
+      key={key}
+      label={
+        {
+          width: 'Content width',
+          mobileWidth: 'Mobile content width',
+          padding: 'Padding',
+          gap: 'Section spacing',
+          radius: 'Corner radius',
+          borderWidth: 'Border width',
+          shadow: 'Shadow',
+          glass: 'Glass blur',
+          glow: 'Glow',
+        }[key]
+      }
+      value={p.config.layout[key]}
+      min={key === 'width' || key === 'mobileWidth' ? 280 : key === 'padding' ? 8 : 0}
+      max={
+        {
+          width: 2400,
+          mobileWidth: 800,
+          padding: 100,
+          gap: 80,
+          radius: 80,
+          borderWidth: 8,
+          shadow: 100,
+          glass: 30,
+          glow: 80,
+        }[key]
+      }
+      onChange={(v) =>
+        change('layout', (x) => {
+          x[key] = v;
+        })
+      }
+    />
+  );
   const categories = [
     ['overview', 'Overview', 'sections components'],
     [
@@ -431,7 +502,34 @@ export default function Editor({
     ],
     ['code', 'Source code', 'HTML CSS JavaScript'],
   ];
+  const groups = [
+    {
+      name: 'Customize',
+      ids: ['overview', 'profile', 'background', 'social', 'buttons', 'layout', 'typography'],
+    },
+    { name: 'Appearance & effects', ids: ['animations', 'effects', 'footer'] },
+    { name: 'Project management', ids: ['sections', 'assets', 'settings', 'metadata', 'code'] },
+  ];
+  const icons: Record<string, typeof Layers> = {
+    overview: Layers,
+    profile: UserRound,
+    background: Image,
+    social: Link,
+    buttons: ArrowUpRight,
+    layout: AlignLeft,
+    typography: Type,
+    animations: Sparkles,
+    effects: Palette,
+    footer: Type,
+    sections: List,
+    assets: FolderOpen,
+    settings: SlidersHorizontal,
+    metadata: Image,
+    code: Code2,
+  };
   const chooseCategory = (next: string) => {
+    const group = groups.find((g) => g.ids.includes(next));
+    if (group) setNavGroups((old) => ({ ...old, [group.name]: true }));
     const panel = document.querySelector('.studio-right');
     if (panel) {
       panelScroll.current[category] = panel.scrollTop;
@@ -464,11 +562,24 @@ export default function Editor({
     if (left) left.scrollTop = leftScroll.current[category] || 0;
     document.querySelectorAll<HTMLDetailsElement>('.properties details').forEach((node) => {
       const key = node.querySelector('summary')?.textContent || '';
-      const remembered = panelDetails.current[category]?.[key];
+      const remembered =
+        panelDetails.current[category]?.[key] ?? disclosures.current[`${category}:${key}`];
       if (remembered !== undefined) node.open = remembered;
       else if (node.dataset.group === category) node.open = true;
     });
-  }, [category, rightTab]);
+  }, [category, rightTab, disclosuresReady]);
+  useEffect(() => {
+    const panel = document.querySelector('.properties');
+    const changed = (event: Event) => {
+      const node = event.target;
+      if (!disclosuresReady || !(node instanceof HTMLDetailsElement)) return;
+      const key = `${category}:${node.querySelector('summary')?.textContent || ''}`;
+      disclosures.current[key] = node.open;
+      void storage.setPreference('editor-disclosures', disclosures.current);
+    };
+    panel?.addEventListener('toggle', changed, true);
+    return () => panel?.removeEventListener('toggle', changed, true);
+  }, [category, rightTab, disclosuresReady]);
   useEffect(() => {
     const leave = (event: BeforeUnloadEvent) => {
       if (saveStatus === 'Saving…' || saveStatus === 'Save failed') {
@@ -704,9 +815,13 @@ export default function Editor({
   return (
     <PaletteContext.Provider value={projectColors(p.config)}>
       <main
+        id="editor-main"
+        tabIndex={-1}
         data-category={category}
         data-workspace={leftTab}
-        data-control-panel={['sections', 'assets', 'code'].includes(category) ? 'left' : 'right'}
+        data-control-panel={
+          ['overview', 'sections', 'assets', 'code'].includes(category) ? 'left' : 'right'
+        }
         className={`studio ${fullscreen ? 'fullscreen' : ''} mobile-${mobileTab}`}
       >
         <header className="studio-header">
@@ -904,30 +1019,49 @@ export default function Editor({
             </div>
           )}
           <div className="category-options">
-            {['Customize', 'Manage'].map((group) => (
-              <div className="navigation-group" role="group" aria-label={group} key={group}>
-                <span>{group}</span>
-                {categories
-                  .filter(
-                    ([id]) =>
-                      ['sections', 'assets', 'settings', 'metadata', 'code'].includes(id) ===
-                      (group === 'Manage'),
-                  )
-                  .map(([id, label]) => (
-                    <button
-                      key={id}
-                      aria-pressed={category === id}
-                      className={category === id ? 'active' : ''}
-                      onClick={() => chooseCategory(id)}
-                    >
-                      {label}
-                    </button>
-                  ))}
-              </div>
+            {groups.map((group) => (
+              <details
+                className="navigation-group"
+                key={group.name}
+                open={navGroups[group.name]}
+                onToggle={(event) => {
+                  const open = event.currentTarget.open;
+                  if (navGroups[group.name] === open) return;
+                  setNavGroups((old) => {
+                    const next = { ...old, [group.name]: open };
+                    void storage.setPreference('editor-navigation-groups', next);
+                    return next;
+                  });
+                }}
+              >
+                <summary>{group.name}</summary>
+                <div role="group" aria-label={group.name}>
+                  {categories
+                    .filter(([id]) => group.ids.includes(id))
+                    .map(([id, label]) => {
+                      const Icon = icons[id] || Layers;
+                      return (
+                        <button
+                          key={id}
+                          aria-pressed={category === id}
+                          aria-current={category === id ? 'page' : undefined}
+                          className={category === id ? 'active' : ''}
+                          onClick={() => chooseCategory(id)}
+                        >
+                          <Icon size={16} />
+                          <span>{label}</span>
+                        </button>
+                      );
+                    })}
+                </div>
+              </details>
             ))}
           </div>
         </nav>
         <aside className="studio-left">
+          <button className="category-back" onClick={() => setMobileTab('categories')}>
+            ← All categories
+          </button>
           {leftTab === 'sections' ? (
             <>
               <div className="panel-heading">
@@ -1306,6 +1440,9 @@ export default function Editor({
           </div>
         )}
         <aside className="studio-right">
+          <button className="category-back" onClick={() => setMobileTab('categories')}>
+            ← All categories
+          </button>
           <div className="context-heading">
             <button className="tiny-button" onClick={() => chooseCategory('sections')}>
               ← Sections
@@ -1391,6 +1528,15 @@ export default function Editor({
                     <h2>A proper introduction.</h2>
                     <span>PROFILE</span>
                   </div>
+                  {assetSelect(
+                    'Profile picture',
+                    p.config.profile.avatar,
+                    (v) =>
+                      change('profile', (x) => {
+                        x.avatar = v;
+                      }),
+                    'image/',
+                  )}
                   <TextField
                     label="Display name"
                     value={p.config.profile.name}
@@ -1411,144 +1557,141 @@ export default function Editor({
                       })
                     }
                   />
-                  <TextField
-                    label="Pronouns"
-                    max={80}
-                    value={p.config.profile.pronouns}
-                    onChange={(v) =>
-                      change('profile', (x) => {
-                        x.pronouns = v;
-                      })
-                    }
-                  />
-                  <TextField
-                    label="Custom information"
-                    max={160}
-                    value={p.config.profile.info}
-                    onChange={(v) =>
-                      change('profile', (x) => {
-                        x.info = v;
-                      })
-                    }
-                  />
-                  <TextField
-                    label="Status"
-                    max={100}
-                    value={p.config.profile.status}
-                    onChange={(v) =>
-                      change('profile', (x) => {
-                        x.status = v;
-                      })
-                    }
-                  />
-                  <TextField
-                    label="Badges"
-                    max={180}
-                    value={p.config.profile.badges}
-                    onChange={(v) =>
-                      change('profile', (x) => {
-                        x.badges = v;
-                      })
-                    }
-                  />
-                  {assetSelect(
-                    'Profile picture',
-                    p.config.profile.avatar,
-                    (v) =>
-                      change('profile', (x) => {
-                        x.avatar = v;
-                      }),
-                    'image/',
-                  )}
-                  {assetSelect(
-                    'Profile banner',
-                    p.config.profile.banner,
-                    (v) =>
-                      change('profile', (x) => {
-                        x.banner = v;
-                      }),
-                    'image/',
-                  )}
                   <details>
-                    <summary>Avatar crop & position</summary>
-                    <Select
-                      label="Avatar alignment"
-                      value={p.config.profile.avatarAlign || 'center'}
-                      options={['left', 'center', 'right']}
-                      onChange={(value) =>
-                        change('profile', (v) => {
-                          v.avatarAlign = value;
+                    <summary>Additional profile information</summary>{' '}
+                    <TextField
+                      label="Pronouns"
+                      max={80}
+                      value={p.config.profile.pronouns}
+                      onChange={(v) =>
+                        change('profile', (x) => {
+                          x.pronouns = v;
                         })
                       }
                     />
-                    <ControlRange
-                      label="Crop horizontal position"
-                      value={p.config.profile.avatarX ?? 50}
-                      min={0}
+                    <TextField
+                      label="Custom information"
+                      max={160}
+                      value={p.config.profile.info}
+                      onChange={(v) =>
+                        change('profile', (x) => {
+                          x.info = v;
+                        })
+                      }
+                    />
+                    <TextField
+                      label="Status"
                       max={100}
-                      onChange={(value) =>
-                        change('profile', (v) => {
-                          v.avatarX = value;
+                      value={p.config.profile.status}
+                      onChange={(v) =>
+                        change('profile', (x) => {
+                          x.status = v;
                         })
                       }
                     />
-                    <ControlRange
-                      label="Crop vertical position"
-                      value={p.config.profile.avatarY ?? 50}
-                      min={0}
-                      max={100}
-                      onChange={(value) =>
-                        change('profile', (v) => {
-                          v.avatarY = value;
+                    <TextField
+                      label="Badges"
+                      max={180}
+                      value={p.config.profile.badges}
+                      onChange={(v) =>
+                        change('profile', (x) => {
+                          x.badges = v;
                         })
                       }
                     />
-                    <ControlRange
-                      label="Crop zoom"
-                      value={p.config.profile.avatarZoom ?? 1}
-                      min={1}
-                      max={3}
-                      step={0.05}
-                      onChange={(value) =>
-                        change('profile', (v) => {
-                          v.avatarZoom = value;
-                        })
-                      }
-                    />
-                    <button
-                      className="tiny-button"
-                      onClick={() =>
-                        change('profile', (v) => {
-                          v.avatarX = 50;
-                          v.avatarY = 50;
-                          v.avatarZoom = 1;
-                        })
-                      }
-                    >
-                      Reset crop
-                    </button>
                   </details>
-                  <Range
-                    label="Picture size"
-                    value={p.config.profile.avatarSize}
-                    min={40}
-                    max={220}
-                    onChange={(v) =>
-                      change('profile', (x) => {
-                        x.avatarSize = v;
-                      })
-                    }
-                  />
-                  <Select
-                    label="Picture shape"
-                    options={['circle', 'rounded', 'square']}
-                    value={p.config.profile.shape}
-                    onChange={(v) =>
-                      change('profile', (x) => {
-                        x.shape = v;
-                      })
-                    }
-                  />
+                  <details>
+                    <summary>Picture, banner & crop options</summary>{' '}
+                    {assetSelect(
+                      'Profile banner',
+                      p.config.profile.banner,
+                      (v) =>
+                        change('profile', (x) => {
+                          x.banner = v;
+                        }),
+                      'image/',
+                    )}
+                    <details>
+                      <summary>Avatar crop & position</summary>
+                      <Select
+                        label="Avatar alignment"
+                        value={p.config.profile.avatarAlign || 'center'}
+                        options={['left', 'center', 'right']}
+                        onChange={(value) =>
+                          change('profile', (v) => {
+                            v.avatarAlign = value;
+                          })
+                        }
+                      />
+                      <ControlRange
+                        label="Crop horizontal position"
+                        value={p.config.profile.avatarX ?? 50}
+                        min={0}
+                        max={100}
+                        onChange={(value) =>
+                          change('profile', (v) => {
+                            v.avatarX = value;
+                          })
+                        }
+                      />
+                      <ControlRange
+                        label="Crop vertical position"
+                        value={p.config.profile.avatarY ?? 50}
+                        min={0}
+                        max={100}
+                        onChange={(value) =>
+                          change('profile', (v) => {
+                            v.avatarY = value;
+                          })
+                        }
+                      />
+                      <ControlRange
+                        label="Crop zoom"
+                        value={p.config.profile.avatarZoom ?? 1}
+                        min={1}
+                        max={3}
+                        step={0.05}
+                        onChange={(value) =>
+                          change('profile', (v) => {
+                            v.avatarZoom = value;
+                          })
+                        }
+                      />
+                      <button
+                        className="tiny-button"
+                        onClick={() =>
+                          change('profile', (v) => {
+                            v.avatarX = 50;
+                            v.avatarY = 50;
+                            v.avatarZoom = 1;
+                          })
+                        }
+                      >
+                        Reset crop
+                      </button>
+                    </details>
+                    <Range
+                      label="Picture size"
+                      value={p.config.profile.avatarSize}
+                      min={40}
+                      max={220}
+                      onChange={(v) =>
+                        change('profile', (x) => {
+                          x.avatarSize = v;
+                        })
+                      }
+                    />
+                    <Select
+                      label="Picture shape"
+                      options={['circle', 'rounded', 'square']}
+                      value={p.config.profile.shape}
+                      onChange={(v) =>
+                        change('profile', (x) => {
+                          x.shape = v;
+                        })
+                      }
+                    />
+                  </details>
                 </>
               ) : section ? (
                 <>
@@ -1932,49 +2075,6 @@ export default function Editor({
                     }
                   />
                   <Select
-                    label="Background behavior"
-                    options={['fixed', 'scroll']}
-                    value={p.config.background.attachment || 'fixed'}
-                    onChange={(v) =>
-                      change('background', (x) => {
-                        x.attachment = v;
-                      })
-                    }
-                  />
-                  <Range
-                    label="Background blur"
-                    value={p.config.background.blur}
-                    min={0}
-                    max={30}
-                    onChange={(v) =>
-                      change('background', (x) => {
-                        x.blur = v;
-                      })
-                    }
-                  />
-                  <Color
-                    label="Overlay color"
-                    value={p.config.background.overlay}
-                    onChange={(v) =>
-                      change('background', (x) => {
-                        x.overlay = v;
-                      })
-                    }
-                  />
-                  <Range
-                    label="Overlay opacity"
-                    value={p.config.background.opacity}
-                    min={0}
-                    max={1}
-                    step={0.05}
-                    unit=""
-                    onChange={(v) =>
-                      change('background', (x) => {
-                        x.opacity = v;
-                      })
-                    }
-                  />
-                  <Select
                     label="Background position"
                     value={p.config.background.position}
                     options={['top', 'center', 'bottom']}
@@ -1984,9 +2084,56 @@ export default function Editor({
                       })
                     }
                   />
+                  <details>
+                    <summary>Background effects</summary>{' '}
+                    <Select
+                      label="Background behavior"
+                      options={['fixed', 'scroll']}
+                      value={p.config.background.attachment || 'fixed'}
+                      onChange={(v) =>
+                        change('background', (x) => {
+                          x.attachment = v;
+                        })
+                      }
+                    />
+                    <Range
+                      label="Background blur"
+                      value={p.config.background.blur}
+                      min={0}
+                      max={30}
+                      onChange={(v) =>
+                        change('background', (x) => {
+                          x.blur = v;
+                        })
+                      }
+                    />
+                    <Color
+                      label="Overlay color"
+                      value={p.config.background.overlay}
+                      onChange={(v) =>
+                        change('background', (x) => {
+                          x.overlay = v;
+                        })
+                      }
+                    />
+                    <Range
+                      label="Overlay opacity"
+                      value={p.config.background.opacity}
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      unit=""
+                      onChange={(v) =>
+                        change('background', (x) => {
+                          x.opacity = v;
+                        })
+                      }
+                    />
+                  </details>
                 </details>
                 {category === 'background' && (
-                  <>
+                  <details>
+                    <summary>Advanced background placement & gradient</summary>
                     <GradientControls
                       value={p.config.background}
                       onChange={(value) => change('background', (v) => Object.assign(v, value))}
@@ -2013,7 +2160,7 @@ export default function Editor({
                         })
                       }
                     />
-                  </>
+                  </details>
                 )}
                 <details data-group="layout">
                   <summary>Card & layout</summary>
@@ -2069,58 +2216,15 @@ export default function Editor({
                       })
                     }
                   />
-                  {(
-                    [
-                      'width',
-                      'mobileWidth',
-                      'padding',
-                      'gap',
-                      'radius',
-                      'borderWidth',
-                      'shadow',
-                      'glass',
-                      'glow',
-                    ] as const
-                  ).map((key) => (
-                    <Range
-                      key={key}
-                      label={
-                        {
-                          width: 'Content width',
-                          mobileWidth: 'Mobile content width',
-                          padding: 'Padding',
-                          gap: 'Section spacing',
-                          radius: 'Corner radius',
-                          borderWidth: 'Border width',
-                          shadow: 'Shadow',
-                          glass: 'Glass blur',
-                          glow: 'Glow',
-                        }[key]
-                      }
-                      value={p.config.layout[key]}
-                      min={
-                        key === 'width' || key === 'mobileWidth' ? 280 : key === 'padding' ? 8 : 0
-                      }
-                      max={
-                        {
-                          width: 2400,
-                          mobileWidth: 800,
-                          padding: 100,
-                          gap: 80,
-                          radius: 80,
-                          borderWidth: 8,
-                          shadow: 100,
-                          glass: 30,
-                          glow: 80,
-                        }[key]
-                      }
-                      onChange={(v) =>
-                        change('layout', (x) => {
-                          x[key] = v;
-                        })
-                      }
-                    />
-                  ))}
+                  {layoutKeys
+                    .filter((key) => !['borderWidth', 'shadow', 'glass', 'glow'].includes(key))
+                    .map(layoutControl)}
+                  <details>
+                    <summary>Advanced card appearance</summary>
+                    {layoutKeys
+                      .filter((key) => ['borderWidth', 'shadow', 'glass', 'glow'].includes(key))
+                      .map(layoutControl)}
+                  </details>
                   <Color
                     label="Card color"
                     value={p.config.layout.cardColor}
@@ -2331,54 +2435,57 @@ export default function Editor({
                       })
                     }
                   />
-                  <Range
-                    label="Duration"
-                    value={p.config.animation.duration}
-                    min={0.1}
-                    max={10}
-                    step={0.1}
-                    unit="s"
-                    onChange={(v) =>
-                      change('animation', (x) => {
-                        x.duration = v;
-                      })
-                    }
-                  />
-                  <Range
-                    label="Delay"
-                    value={p.config.animation.delay}
-                    min={0}
-                    max={10}
-                    step={0.1}
-                    unit="s"
-                    onChange={(v) =>
-                      change('animation', (x) => {
-                        x.delay = v;
-                      })
-                    }
-                  />
-                  <Range
-                    label="Intensity"
-                    value={p.config.animation.intensity}
-                    min={1}
-                    max={60}
-                    unit=""
-                    onChange={(v) =>
-                      change('animation', (x) => {
-                        x.intensity = v;
-                      })
-                    }
-                  />
-                  <Select
-                    label="Easing"
-                    value={p.config.animation.easing}
-                    options={['ease', 'ease-in', 'ease-out', 'ease-in-out', 'linear']}
-                    onChange={(v) =>
-                      change('animation', (x) => {
-                        x.easing = v;
-                      })
-                    }
-                  />
+                  <details>
+                    <summary>Animation timing & intensity</summary>{' '}
+                    <Range
+                      label="Duration"
+                      value={p.config.animation.duration}
+                      min={0.1}
+                      max={10}
+                      step={0.1}
+                      unit="s"
+                      onChange={(v) =>
+                        change('animation', (x) => {
+                          x.duration = v;
+                        })
+                      }
+                    />
+                    <Range
+                      label="Delay"
+                      value={p.config.animation.delay}
+                      min={0}
+                      max={10}
+                      step={0.1}
+                      unit="s"
+                      onChange={(v) =>
+                        change('animation', (x) => {
+                          x.delay = v;
+                        })
+                      }
+                    />
+                    <Range
+                      label="Intensity"
+                      value={p.config.animation.intensity}
+                      min={1}
+                      max={60}
+                      unit=""
+                      onChange={(v) =>
+                        change('animation', (x) => {
+                          x.intensity = v;
+                        })
+                      }
+                    />
+                    <Select
+                      label="Easing"
+                      value={p.config.animation.easing}
+                      options={['ease', 'ease-in', 'ease-out', 'ease-in-out', 'linear']}
+                      onChange={(v) =>
+                        change('animation', (x) => {
+                          x.easing = v;
+                        })
+                      }
+                    />
+                  </details>
                   {(['stagger', 'hover', 'text', 'gradient', 'border'] as const).map((key) => (
                     <Toggle
                       key={key}
@@ -2461,6 +2568,13 @@ export default function Editor({
           >
             <Eye size={17} />
             Preview
+          </button>
+          <button
+            className={mobileTab === 'categories' ? 'active' : ''}
+            onClick={() => setMobileTab('categories')}
+          >
+            <List size={17} />
+            Categories
           </button>
           <button
             className={mobileTab === 'controls' ? 'active' : ''}

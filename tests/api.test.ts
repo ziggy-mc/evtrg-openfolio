@@ -512,3 +512,50 @@ it('denies expired private grants and erases preview permissions with account de
   expect(deletion.status).toBe(200);
   expect(await store.previews.findOne({ _id: id })).toBeNull();
 });
+
+it('renews only the authorized Discord avatar reference and display name without retaining OAuth credentials or image bytes', async () => {
+  let profile = { id: '45678', username: 'First name', avatar: '1234567890abcdef1234567890abcdef' };
+  const provider = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const url = String(input);
+    if (url.endsWith('/oauth2/token'))
+      return new Response(JSON.stringify({ access_token: 'ephemeral-avatar-token' }));
+    if (url.endsWith('/users/@me')) return new Response(JSON.stringify(profile));
+    if (url.endsWith('/token/revoke')) return new Response('', { status: 200 });
+    throw new Error('Unexpected provider request');
+  });
+  const login = async () => {
+    const start = await request(app).get('/api/auth/discord');
+    const state = new URL(start.headers.location).searchParams.get('state');
+    const returned = await request(app)
+      .get(`/api/auth/discord/callback?code=fixture&state=${state}`)
+      .set('Cookie', start.headers['set-cookie'][0].split(';')[0]);
+    expect(returned.status).toBe(302);
+    const sessionCookie = (returned.headers['set-cookie'] as unknown as string[])
+      .find((v: string) => v.startsWith('openfolio_session='))!
+      .split(';')[0];
+    return request(app).get('/api/me').set('Cookie', sessionCookie);
+  };
+  try {
+    const first = await login();
+    expect(first.body.avatarUrl).toBe(
+      `https://cdn.discordapp.com/avatars/45678/${profile.avatar}.png?size=80`,
+    );
+    profile = {
+      ...profile,
+      username: 'Renewed name',
+      avatar: 'a_abcdef1234567890abcdef1234567890',
+    };
+    const next = await login();
+    expect(next.body.name).toBe('Renewed name');
+    expect(next.body.avatarUrl).toContain(`${profile.avatar}.gif`);
+    const saved = (await store.accounts.findOne({ _id: '45678' }))!;
+    expect(saved.assets).toEqual([]);
+    expect(saved.projects).toEqual([]);
+    expect(JSON.stringify(saved)).not.toContain('ephemeral-avatar-token');
+    expect(provider.mock.calls.every(([url]) => !String(url).includes('cdn.discordapp.com'))).toBe(
+      true,
+    );
+  } finally {
+    provider.mockRestore();
+  }
+});

@@ -1,3 +1,4 @@
+import { createGuest, selectCategory, openProjectMenu } from './ux-helpers';
 import { test, expect } from '@playwright/test';
 import { readFile, mkdir } from 'node:fs/promises';
 import { unzipSync, strFromU8 } from 'fflate';
@@ -5,14 +6,11 @@ const png = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aEtEAAAAASUVORK5CYII=',
   'base64',
 );
-const category = (page: import('@playwright/test').Page, name: string) =>
-  page
-    .getByRole('navigation', { name: 'Editor categories' })
-    .getByRole('button', { name: name === 'Advanced code' ? 'Source code' : name, exact: true });
+const category = (page: import('@playwright/test').Page, name: string) => ({
+  click: () => selectCategory(page, name),
+});
 async function create(page: import('@playwright/test').Page) {
-  await page.goto('/');
-  await page.getByRole('button', { name: 'Continue as Guest' }).click();
-  await expect(page.getByLabel('Display name')).toBeVisible();
+  await createGuest(page);
 }
 async function exportSite(page: import('@playwright/test').Page, name?: string) {
   await page.getByRole('button', { name: 'Export Website', exact: true }).click();
@@ -77,8 +75,9 @@ test('guest edits, exports local media with a custom filename, reimports, and wo
   expect(files['server.js']).toBeUndefined();
   expect(files['project.json']).toBeUndefined();
   await page.getByRole('button', { name: 'Dashboard' }).click();
+  await openProjectMenu(page);
   await page
-    .getByRole('button', { name: 'Download Project Backup My new space', exact: true })
+    .getByRole('menuitem', { name: 'Download Project Backup My new space', exact: true })
     .click();
   const backupWait = page.waitForEvent('download');
   await page
@@ -282,7 +281,9 @@ test('mobile panels and source remain isolated; backend outages do not block gue
     fullPage: true,
     animations: 'disabled',
   });
-  await page.getByRole('button', { name: 'Continue as Guest' }).click();
+  await page.getByRole('button', { name: 'Start Building', exact: true }).first().click();
+  await page.getByRole('button', { name: 'Continue as Guest', exact: true }).click();
+  await page.getByRole('button', { name: 'Create a website', exact: true }).first().click();
   await category(page, 'Profile').click();
   await page.getByLabel('Display name', { exact: true }).fill('Mobile Maker');
   await category(page, 'Advanced code').click();

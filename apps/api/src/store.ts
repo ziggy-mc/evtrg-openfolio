@@ -39,6 +39,7 @@ export type Account = {
   _id: string;
   name: string;
   version: number;
+  avatar?: string | null;
   generation: string;
   consent: boolean;
   active: boolean;

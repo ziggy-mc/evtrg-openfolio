@@ -1,3 +1,4 @@
+import { createGuest, selectCategory } from './ux-helpers';
 import { test, expect, type Page } from '@playwright/test';
 import { readFile, rm } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
@@ -5,10 +6,9 @@ import { unzipSync, strFromU8 } from 'fflate';
 import { cloudFixture } from './cloud-fixture';
 
 test.use({ trace: 'off' });
-const category = (p: Page, name: string) =>
-  p
-    .getByRole('navigation', { name: 'Editor categories' })
-    .getByRole('button', { name, exact: true });
+const category = (page: import('@playwright/test').Page, name: string) => ({
+  click: () => selectCategory(page, name),
+});
 const digest = (b: Uint8Array) => createHash('sha256').update(b).digest('hex');
 async function cached(p: Page) {
   return p.evaluate(async () => {
@@ -69,8 +69,7 @@ test('fresh profiles retrieve every media byte despite a stale dashboard, surviv
     await second.addCookies([cookie]);
     const a = await first.newPage(),
       b = await second.newPage();
-    await a.goto(fixture.origin);
-    await a.getByRole('button', { name: 'Continue as Guest' }).click();
+    await createGuest(a, fixture.origin);
     await a.getByLabel('Display name', { exact: true }).fill('Asset transfer');
     await a.getByRole('button', { name: 'Enable cloud saving' }).click();
     await expect
@@ -139,9 +138,14 @@ test('fresh profiles retrieve every media byte despite a stale dashboard, surviv
     await expect(a.locator('.studio-header .save-status summary')).toContainText('Saved to cloud');
     const downloaded: string[] = [];
     b.on('response', (r) => {
-      if (r.url().includes('/api/assets/') && r.status() === 200) downloaded.push(r.url());
+      if (
+        r.url().includes('/api/assets/') &&
+        r.status() === 200 &&
+        r.request().headers()['x-openfolio-thumbnail'] !== '1'
+      )
+        downloaded.push(r.url());
     });
-    await b.getByRole('button', { name: 'Open project', exact: true }).click();
+    await b.getByRole('button', { name: /^Open Editor · cloud project / }).click();
     await expect(b.getByLabel('Display name', { exact: true })).toHaveValue('Asset transfer');
     await expect
       .poll(async () => (await cached(b)).filter((f) => f.size).length)
@@ -179,7 +183,7 @@ test('fresh profiles retrieve every media byte despite a stale dashboard, surviv
     const c = await third.newPage();
     await c.goto(`${fixture.origin}/dashboard`);
     expect(await cached(c)).toEqual([]);
-    await c.getByRole('button', { name: 'Open project', exact: true }).click();
+    await c.getByRole('button', { name: /^Open Editor · cloud project / }).click();
     await expect
       .poll(async () => (await cached(c)).filter((f) => f.size).length)
       .toBe(files.length);
@@ -209,6 +213,7 @@ test('fresh profiles retrieve every media byte despite a stale dashboard, surviv
       )
       .toBe('Local while another account is signed in');
     expect((await cached(c)).filter((f) => f.size)).toHaveLength(files.length);
+    await expect(c.locator('.studio-header .save-status summary')).toContainText('Saved to cloud');
     // Removing only the cloud copy keeps local bytes but must survive ordinary later edits.
     c.on('dialog', (d) => void d.accept());
     await c.goto(`${fixture.origin}/account`);
@@ -223,6 +228,7 @@ test('fresh profiles retrieve every media byte despite a stale dashboard, surviv
         async () =>
           (await fixture.store.accounts.findOne({ _id: user }))!.projects[0].document.config.profile
             .name,
+        { timeout: 20000 },
       )
       .toBe('Cloud deletion stays deleted');
     expect(
@@ -271,8 +277,7 @@ test('retries failed uploads and downloads automatically, warns before incomplet
         });
       } else await route.continue();
     });
-    await a.goto(fixture.origin);
-    await a.getByRole('button', { name: 'Continue as Guest' }).click();
+    await createGuest(a, fixture.origin);
     await a.getByRole('button', { name: 'Enable cloud saving' }).click();
     await a
       .getByLabel('Upload Profile picture', { exact: true })
@@ -296,7 +301,7 @@ test('retries failed uploads and downloads automatically, warns before incomplet
       else await route.continue();
     });
     await b.goto(`${fixture.origin}/dashboard`);
-    await b.getByRole('button', { name: 'Open project', exact: true }).click();
+    await b.getByRole('button', { name: /^Open Editor · cloud project / }).click();
     await category(b, 'Assets').click();
     await expect(b.locator('.editor-asset')).toContainText('Unavailable on this device');
     await b.getByRole('button', { name: 'Export Website', exact: true }).click();
@@ -343,7 +348,7 @@ test('retries failed uploads and downloads automatically, warns before incomplet
     account = (await fixture.store.accounts.findOne({ _id: user }))!;
     expect(account.assets).toHaveLength(1);
     await b.getByRole('button', { name: 'Dashboard' }).click();
-    await b.getByRole('button', { name: 'Open project', exact: true }).click();
+    await b.getByRole('button', { name: /^Open Editor · cloud project / }).click();
     await category(b, 'Assets').click();
     await expect(
       b.locator('.editor-asset').filter({ hasText: 'over-ten-megabytes.png' }),

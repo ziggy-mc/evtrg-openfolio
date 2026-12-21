@@ -21,6 +21,7 @@ import {
 } from './storage';
 export type Account = {
   name: string;
+  avatarUrl?: string;
   csrf: string;
   generation: string;
   consent: boolean;
