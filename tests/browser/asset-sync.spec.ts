@@ -18,7 +18,13 @@ async function cached(p: Page) {
       r.onerror = () => reject(r.error);
     });
     const rows = await new Promise<
-      { meta: { id: string; name: string }; blob?: Blob; status: string; hash?: string }[]
+      {
+        meta: { id: string; name: string };
+        blob?: Blob;
+        bytes?: ArrayBuffer;
+        status: string;
+        hash?: string;
+      }[]
     >((resolve) => {
       const r = db.transaction('assets').objectStore('assets').getAll();
       r.onsuccess = () => resolve(r.result);
@@ -28,15 +34,18 @@ async function cached(p: Page) {
       rows.map(async (a) => ({
         id: a.meta.id,
         name: a.meta.name,
-        size: a.blob?.size || 0,
+        size: a.bytes?.byteLength ?? a.blob?.size ?? 0,
         status: a.status,
-        hash: a.blob
-          ? Array.from(
-              new Uint8Array(await crypto.subtle.digest('SHA-256', await a.blob.arrayBuffer())),
-            )
-              .map((v) => v.toString(16).padStart(2, '0'))
-              .join('')
-          : undefined,
+        hash:
+          a.bytes || a.blob
+            ? Array.from(
+                new Uint8Array(
+                  await crypto.subtle.digest('SHA-256', a.bytes || (await a.blob!.arrayBuffer())),
+                ),
+              )
+                .map((v) => v.toString(16).padStart(2, '0'))
+                .join('')
+            : undefined,
       })),
     );
   });

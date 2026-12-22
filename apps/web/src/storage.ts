@@ -13,7 +13,11 @@ export type LocalAsset = {
   cloudHash?: string;
   syncEnabled?: boolean;
   status: AssetStatus;
+  readError?: string;
 };
+// Blob objects are runtime handles only. Version 3 persists plain bytes, while
+// accepting legacy Blob rows until their original contents can be read safely.
+type StoredAsset = Omit<LocalAsset, 'blob' | 'readError'> & { bytes?: ArrayBuffer; blob?: Blob };
 export type SyncJob = {
   projectId: string;
   mutationId: string;
@@ -40,7 +44,7 @@ export const storageChanged = () => {
 interface Database extends DBSchema {
   outbox: { key: string; value: SyncJob };
   projects: { key: string; value: LocalProject };
-  assets: { key: string; value: LocalAsset; indexes: { project: string } };
+  assets: { key: string; value: StoredAsset; indexes: { project: string } };
   preferences: { key: string; value: unknown };
 }
 // Mobile browsers may terminate an idle connection. Never retain a closed handle
@@ -48,7 +52,7 @@ interface Database extends DBSchema {
 let connection: Promise<IDBPDatabase<Database>> | undefined;
 async function database() {
   if (!connection) {
-    const opening = openDB<Database>('openfolio', 2, {
+    const opening = openDB<Database>('openfolio', 3, {
       upgrade(db, oldVersion) {
         if (oldVersion < 2) db.createObjectStore('outbox', { keyPath: 'projectId' });
         if (oldVersion >= 1) return;
@@ -56,6 +60,10 @@ async function database() {
         const assets = db.createObjectStore('assets', { keyPath: 'key' });
         assets.createIndex('project', 'projectId');
         db.createObjectStore('preferences');
+      },
+      blocked() {
+        if (typeof window !== 'undefined')
+          window.dispatchEvent(new Event('project-storage-blocked'));
       },
       blocking() {
         if (connection === opening) connection = undefined;
@@ -77,14 +85,21 @@ async function database() {
 async function withDatabase<T>(
   operation: (db: IDBPDatabase<Database>) => T | Promise<T>,
 ): Promise<T> {
+  const observed = (value: T) => {
+    // A failed request and its transaction reject separately. Observe completion
+    // immediately; callers still await tx.done and receive the original failure.
+    if (value && typeof value === 'object' && 'done' in value && value.done instanceof Promise)
+      void value.done.catch(() => undefined);
+    return value;
+  };
   const db = await database();
   try {
-    return await operation(db);
+    return observed(await operation(db));
   } catch (error) {
     if (!(error instanceof DOMException) || error.name !== 'InvalidStateError') throw error;
     if (connection && (await connection) === db) connection = undefined;
     db.close();
-    return operation(await database());
+    return observed(await operation(await database()));
   }
 }
 export const listProjects = async () =>
@@ -99,6 +114,7 @@ export const saveProject = async (
   if (options.enableCloud && !supportsCloud(input))
     throw new Error('Showcase projects cannot enable cloud synchronization.');
   const hash = await fingerprint(new Blob([projectContent(input)]));
+  if (options.enableCloud) await getAssets(input.id);
   const tx = await withDatabase((db) =>
     db.transaction(['projects', 'outbox', 'assets'], 'readwrite'),
   );
@@ -146,10 +162,14 @@ export const saveProject = async (
   // An explicit new cloud opt-in may follow expiry, detachment or an account change.
   // Old receipts cannot suppress uploads into the newly authorized workspace.
   if (options.enableCloud && next.cloud) {
-    for (const file of await tx.objectStore('assets').index('project').getAll(input.id))
+    for (const file of await tx.objectStore('assets').index('project').getAll(input.id)) {
+      // Keep an unreadable legacy entry intact for recovery; never re-put its
+      // native handle, which can fail the entire project transaction in Safari.
+      if (file.blob) continue;
       await tx
         .objectStore('assets')
-        .put({ ...file, cloudHash: undefined, status: file.blob ? 'local' : 'missing' });
+        .put({ ...file, cloudHash: undefined, status: file.bytes ? 'local' : 'missing' });
+    }
   }
   if (!supportsCloud(next)) await tx.objectStore('outbox').delete(input.id);
   else if (next.cloud && hash !== next.cloud.contentHash) {
@@ -239,10 +259,94 @@ export async function finishSync(
   await tx.done;
   storageChanged();
 }
-export const getAssets = async (id: string) =>
-  withDatabase((db) => db.getAllFromIndex('assets', 'project', id));
+function localAsset(row: StoredAsset, blob?: Blob, readError?: string): LocalAsset {
+  const { bytes: _bytes, blob: _blob, ...metadata } = row;
+  return { ...metadata, blob, readError };
+}
+async function storedAsset(asset: LocalAsset): Promise<StoredAsset> {
+  const { blob, readError: _readError, ...metadata } = asset;
+  if (!blob) return metadata;
+  const bytes = await readBlobBytes(blob);
+  if (bytes.byteLength !== blob.size)
+    throw new Error(
+      'Could not read the complete file before saving. The existing saved copy has not been changed.',
+    );
+  return { ...metadata, bytes, hash: asset.hash || (await fingerprint(new Blob([bytes]))) };
+}
+async function readAsset(row: StoredAsset): Promise<LocalAsset | undefined> {
+  if (row.bytes) return localAsset(row, new Blob([row.bytes], { type: row.meta.mime }));
+  if (!row.blob) return localAsset(row);
+  let bytes: ArrayBuffer, hash: string;
+  try {
+    bytes = await readBlobBytes(row.blob);
+    hash = await fingerprint(new Blob([bytes]));
+    const expected = row.hash || row.meta.hash;
+    if (bytes.byteLength !== row.blob.size || (expected && expected !== hash))
+      throw new Error('Saved file integrity check failed');
+  } catch {
+    // Keep the only original entry. A subsequent read or an authenticated cloud
+    // download may recover it; a failed read must not erase recoverable bytes.
+    return localAsset(
+      row,
+      undefined,
+      'This device could not read the saved file. Its storage entry has been kept. A cloud copy or the original file can restore it.',
+    );
+  }
+  let current = row;
+  try {
+    const tx = await withDatabase((db) => db.transaction('assets', 'readwrite'));
+    const latest = await tx.store.get(row.key);
+    if (!latest) {
+      await tx.done;
+      return;
+    }
+    if (
+      !latest.bytes &&
+      latest.blob &&
+      (latest.hash || latest.meta.hash) === (row.hash || row.meta.hash)
+    ) {
+      const { blob: _blob, ...metadata } = latest;
+      current = { ...metadata, bytes, hash };
+      await tx.store.put(current);
+    } else current = latest;
+    await tx.done;
+  } catch {
+    // Migration is best effort (e.g. a full device). Readable originals remain
+    // available for previews and backups even if their rewrite cannot commit.
+    return localAsset(row, new Blob([bytes], { type: row.meta.mime }));
+  }
+  if (current.bytes)
+    return localAsset(current, new Blob([current.bytes], { type: current.meta.mime }));
+  return readAsset(current);
+}
+export async function getAssets(id: string) {
+  const rows = await withDatabase((db) => db.getAllFromIndex('assets', 'project', id));
+  const result: LocalAsset[] = [];
+  // Bound concurrent legacy file reads on memory-constrained phones.
+  for (const row of rows) {
+    const asset = await readAsset(row);
+    if (asset) result.push(asset);
+  }
+  return result;
+}
+export function hasAssetBytes(
+  file: LocalAsset | undefined,
+  meta: AssetMeta,
+): file is LocalAsset & { blob: Blob } {
+  return !!file?.blob && file.meta.id === meta.id && (!meta.hash || file.hash === meta.hash);
+}
 export const saveAsset = async (a: LocalAsset) => {
-  await withDatabase((db) => db.put('assets', a));
+  const stored = await storedAsset(a);
+  const tx = await withDatabase((db) => db.transaction('assets', 'readwrite'));
+  const previous = await tx.store.get(stored.key);
+  if (!stored.bytes && (previous?.bytes || previous?.blob)) {
+    await tx.done;
+    throw new Error(
+      'The saved file has been retained. Restore readable file data before replacing this entry.',
+    );
+  }
+  await tx.store.put(stored);
+  await tx.done;
   if (a.blob && a.syncEnabled !== false && (a.status === 'local' || a.status === 'failed')) {
     const project = await getProject(a.projectId);
     if (project?.cloud) await queueProject(a.projectId);
@@ -255,6 +359,7 @@ export async function cacheCloudAsset(
   generation: string,
   previousHash?: string,
 ) {
+  const stored = await storedAsset(asset);
   const tx = await withDatabase((db) => db.transaction(['projects', 'assets'], 'readwrite'));
   const project = await tx.objectStore('projects').get(asset.projectId);
   const current = await tx.objectStore('assets').get(asset.key);
@@ -262,10 +367,12 @@ export async function cacheCloudAsset(
     project?.cloud?.generation === generation &&
     !project.deletedAssetIds?.includes(asset.meta.id) &&
     project.assets.some((m) => m.id === asset.meta.id && m.hash === asset.meta.hash) &&
-    (!current?.blob || current.hash === previousHash)
+    (!(current?.bytes || current?.blob) || current.hash === previousHash) &&
+    // A failed download is not permission to drop the last local byte record.
+    (stored.bytes || !(current?.bytes || current?.blob))
   ) {
     await tx.objectStore('assets').put({
-      ...asset,
+      ...stored,
       syncEnabled: current?.syncEnabled ?? asset.syncEnabled,
       cloudHash:
         asset.status === 'synced'
@@ -276,8 +383,10 @@ export async function cacheCloudAsset(
   await tx.done;
   storageChanged();
 }
-export const getAsset = async (projectId: string, id: string) =>
-  withDatabase((db) => db.get('assets', `${projectId}:${id}`));
+export const getAsset = async (projectId: string, id: string) => {
+  const row = await withDatabase((db) => db.get('assets', `${projectId}:${id}`));
+  return row ? readAsset(row) : undefined;
+};
 export const removeAsset = async (projectId: string, id: string) => {
   await withDatabase((db) => db.delete('assets', `${projectId}:${id}`));
 };
@@ -337,10 +446,12 @@ export async function loadPreviewAssets(
 ) {
   const assets = await getAssets(p.id);
   const urls: Record<string, string> = {},
-    unreadable: AssetMeta[] = [];
+    unreadable: AssetMeta[] = p.assets.filter((meta) => {
+      const file = assets.find((a) => a.meta.id === meta.id);
+      return file?.readError || (file?.blob && !hasAssetBytes(file, meta));
+    });
   const files = assets.filter(
-    (a) =>
-      a.blob && p.assets.some((m) => m.id === a.meta.id) && !p.deletedAssetIds?.includes(a.meta.id),
+    (a) => p.assets.some((m) => hasAssetBytes(a, m)) && !p.deletedAssetIds?.includes(a.meta.id),
   );
   for (const id of cache.keys()) if (!files.some((a) => a.meta.id === id)) cache.delete(id);
   for (const file of files) {
@@ -406,9 +517,50 @@ export function blobDataUrl(blob: Blob, signal?: AbortSignal): Promise<string> {
 
 export async function fingerprint(blob: Blob) {
   return Array.from(
-    new Uint8Array(await crypto.subtle.digest('SHA-256', await blob.arrayBuffer())),
+    new Uint8Array(await crypto.subtle.digest('SHA-256', await readBlobBytes(blob))),
     (b) => b.toString(16).padStart(2, '0'),
   ).join('');
+}
+export async function readBlobBytes(blob: Blob, signal?: AbortSignal): Promise<ArrayBuffer> {
+  signal?.throwIfAborted();
+  try {
+    const bytes = await blob.arrayBuffer();
+    signal?.throwIfAborted();
+    return bytes;
+  } catch (error) {
+    if (signal?.aborted || typeof FileReader === 'undefined') throw error;
+    // Some Safari Blob handles fail arrayBuffer() while FileReader can still
+    // recover the bytes. Both failures leave the saved entry untouched.
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      const cleanup = () => signal?.removeEventListener('abort', abort);
+      const abort = () => {
+        reader.abort();
+        cleanup();
+        reject(signal?.reason || new DOMException('File read cancelled', 'AbortError'));
+      };
+      reader.onload = () => {
+        cleanup();
+        if (reader.result instanceof ArrayBuffer) resolve(reader.result);
+        else reject(new Error('Could not read file bytes'));
+      };
+      reader.onerror = () => {
+        cleanup();
+        reject(reader.error || error);
+      };
+      reader.onabort = () => {
+        cleanup();
+        reject(signal?.reason || new DOMException('File read cancelled', 'AbortError'));
+      };
+      signal?.addEventListener('abort', abort, { once: true });
+      try {
+        reader.readAsArrayBuffer(blob);
+      } catch (failure) {
+        cleanup();
+        reject(failure);
+      }
+    });
+  }
 }
 
 export async function deleteProjectAsset(project: LocalProject, id: string, removeCloud = false) {
@@ -454,6 +606,9 @@ export async function updateAssetStatus(
   hash: string,
   status: AssetStatus,
 ) {
+  // Normalize a legacy Blob outside the metadata transaction. Awaiting its I/O
+  // inside the transaction would let Safari auto-close that transaction.
+  await getAsset(projectId, id);
   const tx = await withDatabase((db) => db.transaction(['projects', 'assets'], 'readwrite'));
   const project = await tx.objectStore('projects').get(projectId);
   const current = await tx.objectStore('assets').get(`${projectId}:${id}`);
@@ -467,6 +622,12 @@ export async function updateAssetStatus(
   ) {
     await tx.done;
     return false;
+  }
+  if (current.blob) {
+    await tx.done;
+    throw new Error(
+      'This saved file could not be migrated to reliable device storage. Its original entry is retained; free device storage or restore the original file before retrying.',
+    );
   }
   await tx
     .objectStore('assets')

@@ -172,6 +172,11 @@ function App() {
     }
   };
   useEffect(() => {
+    const storageBlocked = () =>
+      notify(
+        'Close other OpenFolio tabs to finish updating local storage, then refresh this tab. Existing projects and files are retained.',
+      );
+    window.addEventListener('project-storage-blocked', storageBlocked);
     const pop = () => {
       void flushProject()
         .then(refresh)
@@ -209,6 +214,7 @@ function App() {
     window.addEventListener('pageshow', reconnect);
     document.addEventListener('visibilitychange', visible);
     return () => {
+      window.removeEventListener('project-storage-blocked', storageBlocked);
       window.removeEventListener('popstate', pop);
       window.removeEventListener('online', reconnect);
       window.removeEventListener('focus', reconnect);

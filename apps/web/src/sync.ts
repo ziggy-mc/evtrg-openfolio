@@ -21,6 +21,7 @@ import {
   queueProject,
   updateAssetStatus,
   type SyncJob,
+  hasAssetBytes,
 } from './storage';
 
 type Run = { owner: string; controller: AbortController; deadlineAt: number };
@@ -224,7 +225,7 @@ export function startAutoSync(
           for (const project of projects) {
             check();
             const files = await getAssets(project.id);
-            if (project.assets.some((m) => !files.some((f) => f.meta.id === m.id && f.blob))) {
+            if (project.assets.some((m) => !files.some((f) => hasAssetBytes(f, m)))) {
               try {
                 await hydrateAssets(project, account, undefined, signal, (bytes) => {
                   run.deadlineAt = Date.now() + transferTimeout(bytes) + 5000;

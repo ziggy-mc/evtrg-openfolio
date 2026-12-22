@@ -10,12 +10,12 @@ import { createRoot } from 'react-dom/client';
 import { Download, X, FileArchive } from 'lucide-react';
 import { type LocalProject } from '../../../../packages/shared/src/schema';
 import { exportFilename } from '../../../../packages/shared/src/filenames';
-import { getAssets, getProject, getSyncJob } from '../storage';
+import { getAssets, getProject, getSyncJob, hasAssetBytes } from '../storage';
 import { exportProject, exportManifest } from '../archive';
 export async function showExportDialog(project: LocalProject, backup = false) {
   const assets = await getAssets(project.id);
   const missing = exportManifest(project, backup).filter(
-    (meta) => !assets.some((a) => a.meta.id === meta.id && a.blob),
+    (meta) => !assets.some((a) => hasAssetBytes(a, meta)),
   );
   return new Promise<void>((resolve) => {
     const container = document.createElement('div');

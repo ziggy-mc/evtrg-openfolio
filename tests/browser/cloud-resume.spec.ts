@@ -1,26 +1,7 @@
-import { expect, test as base, devices, type Page } from '@playwright/test';
-import { rm, writeFile } from 'node:fs/promises';
+import { expect, test, type Page } from '@playwright/test';
+import { writeFile } from 'node:fs/promises';
 import { cloudFixture } from './cloud-fixture';
 import { createGuest } from './ux-helpers';
-
-const test = base.extend({
-  context: async ({ context, browserName, playwright }, use, info) => {
-    if (browserName !== 'webkit') return use(context);
-    // Headless WPE's ephemeral store rejects every IndexedDB Blob, even without
-    // the app. A persistent profile exercises actual Safari file persistence.
-    const profile = info.outputPath('safari-profile');
-    const persistent = await playwright.webkit.launchPersistentContext(profile, {
-      ...devices['iPhone 13'],
-      headless: true,
-    });
-    try {
-      await use(persistent);
-    } finally {
-      await persistent.close();
-      await rm(profile, { recursive: true, force: true });
-    }
-  },
-});
 
 test.use({ trace: 'off' });
 let fixture: Awaited<ReturnType<typeof cloudFixture>>;
@@ -50,7 +31,7 @@ async function resume(page: Page) {
 async function localState(page: Page) {
   return page.evaluate(async () => {
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open('openfolio', 2);
+      const request = indexedDB.open('openfolio');
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);
     });
@@ -63,10 +44,12 @@ async function localState(page: Page) {
         });
       return {
         jobs: await read<{ mutationId: string }>('outbox'),
-        files: (await read<{ blob?: Blob; status: string }>('assets')).map((f) => ({
-          bytes: f.blob?.size,
-          status: f.status,
-        })),
+        files: (await read<{ bytes?: ArrayBuffer; blob?: Blob; status: string }>('assets')).map(
+          (f) => ({
+            bytes: f.bytes?.byteLength ?? f.blob?.size,
+            status: f.status,
+          }),
+        ),
       };
     } finally {
       db.close();

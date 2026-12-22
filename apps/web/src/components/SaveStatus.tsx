@@ -9,6 +9,7 @@ import {
   retrySync,
   detachCloud,
   type SyncJob,
+  hasAssetBytes,
 } from '../storage';
 import { appBuild } from '../build';
 import type { LocalProject } from '../../../../packages/shared/src/schema';
@@ -54,7 +55,7 @@ export function SaveStatus({
               project,
               job,
               missing: (project?.assets || []).filter(
-                (m) => !assets.some((a) => a.meta.id === m.id && a.blob),
+                (m) => !assets.some((a) => hasAssetBytes(a, m)),
               ).length,
               localFiles: assets.filter(
                 (a) =>

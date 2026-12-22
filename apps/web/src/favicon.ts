@@ -1,5 +1,5 @@
 import type { LocalProject } from '../../../packages/shared/src/schema';
-import { getAssets } from './storage';
+import { getAssets, hasAssetBytes } from './storage';
 export async function exportFavicon(p: LocalProject): Promise<Uint8Array | undefined> {
   if (p.config.metadata?.faviconMode === 'none') return;
   const id =
@@ -7,7 +7,8 @@ export async function exportFavicon(p: LocalProject): Promise<Uint8Array | undef
       ? p.config.metadata.favicon
       : p.config.profile.avatar;
   const file = (await getAssets(p.id)).find((a) => a.meta.id === id);
-  if (!file?.blob || typeof document === 'undefined') return;
+  const meta = p.assets.find((a) => a.id === id);
+  if (!meta || !hasAssetBytes(file, meta) || typeof document === 'undefined') return;
   const url = URL.createObjectURL(file.blob);
   try {
     const image = new Image();

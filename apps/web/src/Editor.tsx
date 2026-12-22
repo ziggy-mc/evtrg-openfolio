@@ -86,7 +86,7 @@ import { EffectsControls, GradientControls, TypographyControls } from './compone
 import * as storage from './storage';
 import { type LocalAsset } from './storage';
 import { type Account, api, syncAsset, pullProject } from './cloud';
-import { checkFile, supported } from './archive';
+import { checkFile, checkFileSize, supported } from './archive';
 import { safeExport, readableBytes } from './actions';
 const SourceEditor = lazy(() => import('./SourceEditor'));
 type Props = {
@@ -804,10 +804,15 @@ export default function Editor({
   const upload = async (file: File, replaceId?: string) => {
     if (replaceId && latest.current.deletedAssetIds?.includes(replaceId))
       throw new Error('This asset was permanently deleted. Upload it as a new file instead.');
-    const mime = await checkFile(file, file.name);
+    // Snapshot the selected file before later awaits or input resets can leave
+    // Safari holding a native file handle that cannot be persisted again.
+    checkFileSize(file);
+    const bytes = await storage.readBlobBytes(file);
+    const original = new Blob([bytes], { type: file.type });
+    const mime = await checkFile(original, file.name);
     const previous = replaceId ? await storage.getAsset(p.id, replaceId) : undefined;
     const syncEnabled = cloudAvailable && (previous?.syncEnabled ?? syncNewFiles);
-    const hash = await storage.fingerprint(file);
+    const hash = await storage.fingerprint(original);
     const versioned = !!(
       replaceId &&
       previous?.blob &&
@@ -825,7 +830,7 @@ export default function Editor({
       key: `${p.id}:${meta.id}`,
       projectId: p.id,
       meta,
-      blob: new Blob([file], { type: mime }),
+      blob: new Blob([bytes], { type: mime }),
       status: 'local',
       syncEnabled,
       hash,
@@ -1505,15 +1510,17 @@ export default function Editor({
                         (remote) =>
                           remote.id === meta.id && remote.ready && remote.hash === a?.hash,
                       );
-                  const status = !a?.blob
-                    ? 'Unavailable on this device'
-                    : remote
-                      ? 'Synced to cloud'
-                      : a.status === 'failed'
-                        ? 'Synchronization failed'
-                        : a.status === 'pending'
-                          ? 'Synchronization pending'
-                          : 'Stored on this device';
+                  const status = a?.readError
+                    ? 'Saved file could not be read'
+                    : !a?.blob
+                      ? 'Unavailable on this device'
+                      : remote
+                        ? 'Synced to cloud'
+                        : a.status === 'failed'
+                          ? 'Synchronization failed'
+                          : a.status === 'pending'
+                            ? 'Synchronization pending'
+                            : 'Stored on this device';
                   return (
                     <div className="editor-asset" key={meta.id}>
                       <div className="asset-thumb">
@@ -1545,8 +1552,8 @@ export default function Editor({
                       )}
                       {!a?.blob && (
                         <p className="fine-print">
-                          This file may only exist on another device. Re-upload the original to
-                          restore its references.
+                          {a?.readError ||
+                            'This file may only exist on another device. Re-upload the original to restore its references.'}
                         </p>
                       )}
                       <div className="actions">

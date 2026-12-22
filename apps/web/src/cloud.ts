@@ -19,6 +19,7 @@ import {
   fingerprint,
   updateAssetStatus,
   mergeCloudRevision,
+  readBlobBytes,
 } from './storage';
 export type Account = {
   name: string;
@@ -211,7 +212,7 @@ export async function syncAsset(projectId: string, id: string, a: Account, signa
   try {
     // Send a byte snapshot instead of handing fetch a persisted native Blob
     // handle. GIF frames and original bytes are preserved without conversion.
-    const bytes = await local.blob.arrayBuffer();
+    const bytes = await readBlobBytes(local.blob, signal);
     signal?.throwIfAborted();
     const r = await fetch(`/api/assets/${id}`, {
       method: 'POST',

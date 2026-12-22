@@ -13,16 +13,26 @@ import { deploymentTarget, type DeploymentTargetId } from '../../../packages/sha
 import { assetReferences } from '../../../packages/shared/src/assets';
 import { projectSchema } from '../../../packages/shared/src/schema';
 import { fallbackFaviconSvg } from '../../../packages/shared/src/metadata';
-import { getAssets, saveProject, saveAsset, deleteProject, fingerprint } from './storage';
+import {
+  getAssets,
+  saveProject,
+  saveAsset,
+  deleteProject,
+  fingerprint,
+  hasAssetBytes,
+} from './storage';
 import { fileTypeFromBuffer } from 'file-type';
 const MAX_TOTAL = 128 * 1024 * 1024,
   MAX_FILES = 500,
   MAX_FILE = 100 * 1024 * 1024;
 export const supported =
   'image/png,image/jpeg,image/gif,image/webp,image/avif,audio/mpeg,audio/ogg,audio/wav,video/mp4,video/webm,font/woff,font/woff2,font/ttf,font/otf,.woff,.woff2,.ttf,.otf';
-export async function checkFile(file: Blob, name: string) {
+export function checkFileSize(file: Pick<Blob, 'size'>) {
   if (file.size > MAX_FILE || !file.size)
     throw new Error('Use a nonempty file smaller than 100 MB.');
+}
+export async function checkFile(file: Blob, name: string) {
+  checkFileSize(file);
   const type = await fileTypeFromBuffer(new Uint8Array(await file.slice(0, 8192).arrayBuffer()));
   const extensions: Record<string, string[]> = {
     'image/jpeg': ['jpg', 'jpeg'],
@@ -76,7 +86,7 @@ export async function createExportFiles(
   // generated asset paths; visual-only exports need only their referenced assets.
   const manifest = exportManifest(p, backup);
   const available = (await getAssets(p.id)).filter((file) =>
-    manifest.some((meta) => meta.id === file.meta.id),
+    manifest.some((meta) => hasAssetBytes(file, meta)),
   );
   const missing = manifest.filter(
     (meta) => !available.some((file) => file.meta.id === meta.id && file.blob),
