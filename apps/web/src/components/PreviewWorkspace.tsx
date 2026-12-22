@@ -18,6 +18,7 @@ import { type LocalProject } from '../../../../packages/shared/src/schema';
 import { renderProject } from '../../../../packages/shared/src/render';
 import { preference, setPreference } from '../storage';
 import { NumericInput } from './NumericInput';
+import { openPreviewLink } from '../preview-links';
 const presets = [
   { label: 'Mobile', width: 390, height: 844, Icon: Smartphone },
   { label: 'Tablet', width: 768, height: 1024, Icon: Tablet },
@@ -54,7 +55,7 @@ export function PreviewWorkspace({
   const [viewport, setViewport] = useState(
       compact ? { width: 390, height: 844 } : { width: 900, height: 740 },
     ),
-    [editing, setEditing] = useState(true),
+    [editing, setEditing] = useState(false),
     [fit, setFit] = useState<'comfortable' | 'width' | 'manual'>('comfortable'),
     [fixedHeight, setFixedHeight] = useState(false),
     [preferencesReady, setPreferencesReady] = useState(false),
@@ -169,6 +170,10 @@ export function PreviewWorkspace({
         event.data?.channel !== channel
       )
         return;
+      if (event.data.type === 'openfolio-preview-link') {
+        openPreviewLink(event, frameRef.current, channel);
+        return;
+      }
       if (event.data.type === 'openfolio-preview-page') {
         const page = project.config.pages?.find(
           (p) => p.id === event.data.pageId || `${p.slug}.html` === event.data.filename,

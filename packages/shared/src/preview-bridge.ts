@@ -1,6 +1,6 @@
 // Included only in editor previews. No preview bridge is shipped in standalone exports.
-export function previewBridge(channel: string) {
-  return `(()=>{const channel=${JSON.stringify(channel)};let editing=true,selected='';
+export function previewBridge(channel: string, editing = true, selected = '') {
+  return `(()=>{const channel=${JSON.stringify(channel)};let editing=${JSON.stringify(editing)},selected=${JSON.stringify(selected)};
 const root=()=>document.getElementById('site-root');
 function sync(oldNode,newNode){if(oldNode.nodeType!==newNode.nodeType||oldNode.nodeName!==newNode.nodeName){oldNode.replaceWith(newNode.cloneNode(true));return;}if(oldNode.nodeType===3){if(oldNode.textContent!==newNode.textContent)oldNode.textContent=newNode.textContent;return;}if(oldNode.nodeType!==1)return;
 for(const attr of Array.from(oldNode.attributes))if(!newNode.hasAttribute(attr.name))oldNode.removeAttribute(attr.name);

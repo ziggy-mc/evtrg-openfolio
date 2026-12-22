@@ -4,8 +4,10 @@ import { api } from '../cloud';
 import { getProject, preference, loadPreviewAssets, type PreviewAssetCache } from '../storage';
 import { previewGrantKey, type PreviewGrant } from '../private-preview';
 import { renderProject } from '../../../../packages/shared/src/render';
+import { openPreviewLink } from '../preview-links';
 export default function PrivatePreviewPage({ id }: { id: string }) {
   const frame = useRef<HTMLIFrameElement>(null);
+  const channel = useRef(crypto.randomUUID()).current;
   const [anchor, setAnchor] = useState('');
   const [pageId, setPageId] = useState<string>();
   const [pages, setPages] = useState<SitePage[]>([]);
@@ -14,9 +16,14 @@ export default function PrivatePreviewPage({ id }: { id: string }) {
       if (
         event.source !== frame.current?.contentWindow ||
         event.origin !== 'null' ||
-        event.data?.type !== 'openfolio-preview-page'
+        event.data?.channel !== channel
       )
         return;
+      if (event.data.type === 'openfolio-preview-link') {
+        openPreviewLink(event, frame.current, channel);
+        return;
+      }
+      if (event.data.type !== 'openfolio-preview-page') return;
       const page = pages.find(
         (p) => p.id === event.data.pageId || `${p.slug}.html` === event.data.filename,
       );
@@ -31,7 +38,7 @@ export default function PrivatePreviewPage({ id }: { id: string }) {
     };
     window.addEventListener('message', navigate);
     return () => window.removeEventListener('message', navigate);
-  }, [pages]);
+  }, [pages, channel]);
   const [html, setHtml] = useState(''),
     [error, setError] = useState(''),
     [unreadableMedia, setUnreadableMedia] = useState<string[]>([]);
@@ -83,7 +90,16 @@ export default function PrivatePreviewPage({ id }: { id: string }) {
           cache: mediaCache,
         });
         const nonce = document.querySelector<HTMLMetaElement>('meta[name=preview-nonce]')?.content;
-        const result = renderProject(project, media.urls, true, nonce, undefined, pageId, anchor);
+        const result = renderProject(
+          project,
+          media.urls,
+          true,
+          nonce,
+          undefined,
+          pageId,
+          anchor,
+          channel,
+        );
         if (active && request === version) {
           setHtml(result.html);
           setPages(project.config.pages || []);
@@ -160,7 +176,7 @@ export default function PrivatePreviewPage({ id }: { id: string }) {
       window.removeEventListener('project-storage', changed);
       document.removeEventListener('visibilitychange', visibility);
     };
-  }, [id, pageId, anchor]);
+  }, [id, pageId, anchor, channel]);
   return (
     <main className="private-preview-page">
       <nav aria-label="Private preview navigation">

@@ -102,7 +102,7 @@ Cloud saves use server revisions and workspace generation IDs. Expiry rotates th
 
 First-open preview media reads recover automatically from transient file-read errors while preserving readable images and original files. See [media loading and recovery verification](docs/MEDIA_LOADING.md).
 
-The dedicated mobile editor, landscape layout, preview sizing fixes and visual testing results are documented in [mobile editor verification](docs/MOBILE_EDITOR.md).
+The dedicated mobile editor, landscape layout, preview sizing fixes and visual testing results are documented in [mobile editor verification](docs/MOBILE_EDITOR.md). Local preview buttons open web links in separate tabs; see [preview link behavior](docs/PREVIEW_LINKS.md).
 
 ## Retention
 

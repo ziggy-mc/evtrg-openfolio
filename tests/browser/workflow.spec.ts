@@ -24,6 +24,10 @@ async function exportSite(page: import('@playwright/test').Page, name?: string) 
   return waiting;
 }
 async function clickPreview(page: import('@playwright/test').Page, selector: string) {
+  await page.locator('.preview-mode').getByRole('button', { name: 'Edit', exact: true }).click();
+  await expect(
+    page.frameLocator('iframe[title="Your website live preview"]').locator('html'),
+  ).toHaveClass(/editor-interactive/);
   // Playwright's locator coordinates omit CSS scaling on iframe ancestors. Map fresh
   // element coordinates through the iframe bounds, just as a physical pointer does.
   const element = page.locator('iframe[title="Your website live preview"]');

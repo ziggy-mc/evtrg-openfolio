@@ -7,6 +7,7 @@ import { type Project, safeUrl } from './schema.js';
 import { colorWithAlpha } from './colors.js';
 import { type ButtonStyle, defaultButtonStyle, siteButtonDefaults } from './customization.js';
 import { previewBridge } from './preview-bridge.js';
+import { previewNavigation } from './preview-navigation.js';
 import { siteEffects } from './site-effects.js';
 export const escapeHtml = (s: string) =>
   s.replace(
@@ -22,6 +23,7 @@ export function renderProject(
   editor?: { channel: string; selected?: string; editing?: boolean },
   pageId?: string,
   anchor?: string,
+  previewChannel = editor?.channel || '',
 ) {
   const project = projectForPage(original, pageId);
   const isSite = !!original.config.pages;
@@ -135,13 +137,11 @@ ${code.css}`;
   const content = isSite
     ? `${prefix}${renderNavigation(original, assetUrls, preview)}<main class="site-page"${preview ? ` data-page-file="${e(project.config.pages?.find((p) => p.id === pageId)?.slug || 'index')}.html"` : ''} data-effects="${e(JSON.stringify(effects))}" style="--page-width:${l.width}px"><!-- Page content -->${pageContent}${preview && nonce ? code.html.replace(/<script\b/gi, `<script nonce="${e(nonce)}"`) : code.html}</main>${renderSiteFooter(original, assetUrls, preview)}`
     : legacyContent;
-  const pageBridge = preview
-    ? `(()=>{let pending=${JSON.stringify(anchor || '')},file='';const scroll=()=>{if(!pending)return;const page=document.querySelector('.site-page');if(file&&page?.dataset.pageFile!==file)return;const node=document.getElementById(pending);if(node){node.scrollIntoView();pending=''}};new MutationObserver(scroll).observe(document.getElementById('site-root'),{childList:true,subtree:true,attributes:true});requestAnimationFrame(scroll);document.addEventListener('click',function(event){const a=event.target.closest?.('a');if(!a)return;const href=a.getAttribute('href')||'',filename=href.split('#')[0];if(a.dataset.pageId||/^[a-z][a-z0-9-]*\\.html$/.test(filename)){event.preventDefault();pending=href.split('#')[1]||'';file=filename;parent.postMessage({type:'openfolio-preview-page',pageId:a.dataset.pageId,filename,anchor:pending,channel:${JSON.stringify(editor?.channel || '')}},'*');scroll()}})})();`
-    : '';
+  const pageBridge = preview ? previewNavigation(previewChannel, anchor) : '';
   const csp = preview
     ? `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data: blob:; frame-src https://www.youtube-nocookie.com https://open.spotify.com; connect-src 'none'; form-action 'none'; base-uri 'none'">`
     : '';
-  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer">${metadata.head}${csp}${preview ? `<style id="site-style">${css.replace(/<\/style/gi, '<\\/style')}</style>` : '<link rel="stylesheet" href="css/style.css">'}</head><body><div id="site-root">${content}</div>${preview ? `<script${nonce ? ` nonce="${e(nonce)}"` : ''}>${reporter}${pageBridge}${editor ? previewBridge(editor.channel) : ''}</script><script${nonce ? ` nonce="${e(nonce)}"` : ''}>${js.replace(/<\/script/gi, '<\\/script')}</script>` : '<script src="js/script.js"></script>'}</body></html>`;
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer">${metadata.head}${csp}${preview ? `<style id="site-style">${css.replace(/<\/style/gi, '<\\/style')}</style>` : '<link rel="stylesheet" href="css/style.css">'}</head><body><div id="site-root">${content}</div>${preview ? `<script${nonce ? ` nonce="${e(nonce)}"` : ''}>${reporter}${pageBridge}${editor ? previewBridge(editor.channel, editor.editing, editor.selected) : ''}</script><script${nonce ? ` nonce="${e(nonce)}"` : ''}>${js.replace(/<\/script/gi, '<\\/script')}</script>` : '<script src="js/script.js"></script>'}</body></html>`;
   return { html, css, js, body: content, head: metadata.head };
 }
 function expandedCss(project: Project, preview: boolean) {
