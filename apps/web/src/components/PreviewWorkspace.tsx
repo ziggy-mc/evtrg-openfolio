@@ -182,6 +182,7 @@ export function PreviewWorkspace({
       }
       if (event.data.type === 'preview-ready') {
         ready.current = true;
+        send({ type: 'preview-connected' });
         send({
           type: 'update',
           body: latest.current.body,

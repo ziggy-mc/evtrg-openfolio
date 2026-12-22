@@ -11,25 +11,46 @@ export function ActionMenu({
   className?: string;
 }) {
   const ref = useRef<HTMLDetailsElement>(null);
+  const pointerInside = useRef(false);
   useEffect(() => {
     const outside = (event: PointerEvent) => {
-      if (!ref.current?.contains(event.target as Node)) ref.current?.removeAttribute('open');
+      pointerInside.current = !!ref.current?.contains(event.target as Node);
+      if (!pointerInside.current) ref.current?.removeAttribute('open');
     };
-    document.addEventListener('pointerdown', outside);
-    return () => document.removeEventListener('pointerdown', outside);
+    const finish = () => {
+      pointerInside.current = false;
+    };
+    // Safari can blur the disclosure to the page before a tapped button receives
+    // its click. Capture the gesture first and keep the item mounted until click
+    // or cancellation. Keyboard focus changes still dismiss the menu normally.
+    document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('click', finish, true);
+    document.addEventListener('pointercancel', finish, true);
+    document.addEventListener('keydown', finish, true);
+    return () => {
+      document.removeEventListener('pointerdown', outside, true);
+      document.removeEventListener('click', finish, true);
+      document.removeEventListener('pointercancel', finish, true);
+      document.removeEventListener('keydown', finish, true);
+    };
   }, []);
   return (
     <details
       ref={ref}
       className={`action-menu ${className}`}
       onBlur={(event) => {
+        if (pointerInside.current) return;
         if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget as Node))
           event.currentTarget.open = false;
       }}
       onKeyDown={(event) => {
         const node = ref.current;
         if (!node) return;
-        const items = [...node.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+        const items = [
+          ...node.querySelectorAll<HTMLElement>(
+            '[role="menuitem"]:not(:disabled):not([aria-disabled="true"])',
+          ),
+        ];
         if (event.key === 'Escape') {
           event.preventDefault();
           node.open = false;

@@ -36,7 +36,7 @@ For every size and project type, the browser suite checks a readable preview, ca
 
 Additional coverage rotates through portrait, landscape and desktop sizes, revisits hidden Preview, pans a wide device, explicitly fits its width, reloads custom dimensions and manual zoom, and reduces/restores the browser viewport with a focused field. Authenticated mobile coverage enables cloud saving, synchronizes an uploaded image, opens a permitted local private preview, and signs out through the compact project menu. The existing cloud conflict, asset recovery, import/export, backup, deployment, privacy and customization workflows remain in the regression suite.
 
-Validation passed: **149 unit tests across 11 files and all 67 browser workflows**, plus type checking, lint, formatting and the production build. The browser run includes the 27 combinations of builder type and required viewport size.
+Original overhaul validation passed: **149 unit tests across 11 files and all 67 browser workflows**, plus type checking, lint, formatting and the production build. The browser run includes the 27 combinations of builder type and required viewport size.
 
 Run the checks with:
 
@@ -58,3 +58,21 @@ The viewport workflow is in [mobile-editor.spec.ts](../tests/browser/mobile-edit
 ![844 by 390 editor before](images/mobile-editor/landscape-before.png)
 
 ![844 by 390 editor after](images/mobile-editor/landscape-after.png)
+
+## Safari touch menu reliability
+
+Action menus keep an in-progress pointer gesture active through Safari's focus handoff. A blur to the page during a tap no longer hides the action before its click arrives. Completed actions, outside taps, Escape and keyboard focus leaving the menu still dismiss it. Arrow-key navigation skips disabled actions.
+
+The editor preview also retries its ready announcement until the parent acknowledges it, with a bounded retry window. This covers frames that load before React installs its message listener, so edits and undo/redo update the canvas in WebKit without refreshing the project.
+
+The touch regression checks use actual taps in portrait and landscape, including an explicit focus handoff before the compatibility click. They exercise project information, backup ZIP downloads, private preview permission/opening, undo/redo, cloud saving, Home, Documentation, Account Settings, logout and builder expansion confirmation/cancellation. WebKit runs use iPhone emulation on Linux; they do not claim testing on physical iOS hardware.
+
+Run the focused suite in Chromium, or optionally install WebKit for Safari-engine coverage:
+
+```sh
+npx playwright test tests/browser/action-menu.spec.ts --workers=1
+npx playwright install --with-deps webkit
+npx playwright test --config=playwright.webkit.config.ts --workers=1
+```
+
+Safari menu follow-up validation passed: **157 unit tests, 77 Chromium browser workflows and 4 WebKit touch/keyboard workflows**, plus type checking, lint, formatting and the production build.
