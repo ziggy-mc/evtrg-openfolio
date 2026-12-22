@@ -143,3 +143,35 @@ it('persists requested cloud asset deletion across new edits and failed attempts
   await finishSync(job, { status: 'retry', message: 'Offline' });
   expect((await getSyncJob(p.id))?.deleteAssetIds).toContain(id);
 });
+
+it('does not let an abandoned attempt release or acknowledge the next lease owner', async () => {
+  const p = await saveProject({
+    ...newProject(),
+    cloud: { revision: 0, generation: newId(), hash: '' },
+  });
+  const abandoned = (await claimSync(p.id, 'before-suspension'))!;
+  const { releaseSyncOwner, renewSync } = await import('../apps/web/src/storage');
+  await releaseSyncOwner(abandoned.leaseOwner!);
+  const resumed = (await claimSync(p.id, 'after-suspension'))!;
+  expect(resumed.mutationId).toBe(abandoned.mutationId);
+  expect(await renewSync(abandoned)).toBe(false);
+  await finishSync(abandoned);
+  expect((await getSyncJob(p.id))?.leaseOwner).toBe(resumed.leaseOwner);
+  await finishSync(resumed);
+  expect(await getSyncJob(p.id)).toBeUndefined();
+});
+
+it('ignores an old acknowledgement after an explicit link to a different cloud workspace', async () => {
+  const p = await saveProject({
+    ...newProject(),
+    cloud: { revision: 1, generation: newId(), hash: 'old' },
+  });
+  await detachCloud(p.id);
+  const linked = await saveProject(
+    { ...p, cloud: { revision: 0, generation: newId(), hash: '' } },
+    { enableCloud: true },
+  );
+  await mergeCloudRevision(p, { ...p.cloud!, revision: 10, hash: 'late' });
+  expect((await getProject(p.id))?.cloud?.generation).toBe(linked.cloud?.generation);
+  expect((await getProject(p.id))?.cloud?.revision).toBe(0);
+});

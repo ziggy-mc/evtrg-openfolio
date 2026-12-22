@@ -32,12 +32,23 @@ export function SaveStatus({
     localFiles: number;
   }>({ missing: 0, localFiles: 0 });
   const [online, setOnline] = useState(navigator.onLine);
+  const [actionError, setActionError] = useState<string>();
+  const act = (action: () => void | Promise<unknown>) => {
+    setActionError(undefined);
+    void flushProject()
+      .then(action)
+      .catch((error) => {
+        setActionError(
+          error instanceof Error ? error.message : 'Could not save local changes. Please retry.',
+        );
+      });
+  };
   useEffect(() => {
     let active = true;
     const update = () => {
       setOnline(navigator.onLine);
-      void Promise.all([getProject(id), getSyncJob(id), getAssets(id)]).then(
-        ([project, job, assets]) => {
+      void Promise.all([getProject(id), getSyncJob(id), getAssets(id)])
+        .then(([project, job, assets]) => {
           if (active)
             setState({
               project,
@@ -56,8 +67,8 @@ export function SaveStatus({
                     : a.status !== 'synced'),
               ).length,
             });
-        },
-      );
+        })
+        .catch(() => undefined);
     };
     update();
     const timer = setInterval(update, 2500);
@@ -82,19 +93,21 @@ export function SaveStatus({
         ? job || local !== 'Saved locally'
           ? 'Offline · cloud changes waiting'
           : 'Offline · last cloud save confirmed'
-        : !account || project.cloud.generation !== account.generation
-          ? 'Cloud account unavailable · local copy safe'
-          : local !== 'Saved locally'
-            ? 'Changes waiting for local save'
-            : job?.status === 'conflict'
-              ? 'Cloud conflict · local work safe'
-              : job?.status === 'blocked'
-                ? 'Cloud save failed'
-                : job?.status === 'retry'
-                  ? 'Cloud retry scheduled'
-                  : job
-                    ? 'Saving to cloud…'
-                    : 'Saved to cloud';
+        : !account
+          ? 'Sign in to resume cloud saving · local copy safe'
+          : project.cloud.generation !== account.generation
+            ? 'Cloud account unavailable · local copy safe'
+            : local !== 'Saved locally'
+              ? 'Changes waiting for local save'
+              : job?.status === 'conflict'
+                ? 'Cloud conflict · local work safe'
+                : job?.status === 'blocked'
+                  ? 'Cloud save failed'
+                  : job?.status === 'retry'
+                    ? 'Cloud retry scheduled'
+                    : job
+                      ? 'Saving to cloud…'
+                      : 'Saved to cloud';
   if (compact)
     return (
       <span className="compact-save-status" role="status" title={`${local} · ${cloud}`}>
@@ -132,21 +145,30 @@ export function SaveStatus({
           </p>
         )}
         {job?.error && <p role="status">{job.error}</p>}
+        {actionError && <p role="alert">{actionError}</p>}
+        {allowed && project?.cloud && !account && (
+          <a
+            className="button small outline"
+            href="/api/auth/discord"
+            onClick={(event) => {
+              event.preventDefault();
+              act(() => location.assign('/api/auth/discord'));
+            }}
+          >
+            Sign in to resume cloud saving
+          </a>
+        )}
         {(job?.status === 'blocked' ||
           (account && project?.cloud && project.cloud.generation !== account.generation)) && (
           <button
             className="button small outline"
-            onClick={() =>
-              void flushProject()
-                .then(() => detachCloud(id))
-                .then(() => location.reload())
-            }
+            onClick={() => act(() => detachCloud(id).then(() => location.reload()))}
           >
             Keep this project local
           </button>
         )}
         {allowed && job && job.status !== 'syncing' && (
-          <button className="button small outline" onClick={() => void retrySync(id)}>
+          <button className="button small outline" onClick={() => act(() => retrySync(id))}>
             Retry cloud save
           </button>
         )}

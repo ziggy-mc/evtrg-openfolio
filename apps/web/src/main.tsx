@@ -113,6 +113,7 @@ function App() {
         else void refreshAccount();
       },
       notify,
+      () => setAccount(undefined),
     );
   }, [account?.generation, account?.consent]);
   const rememberGuest = () => {
@@ -200,12 +201,19 @@ function App() {
         })
         .catch(() => undefined);
     };
+    const visible = () => {
+      if (document.visibilityState === 'visible') reconnect();
+    };
     window.addEventListener('online', reconnect);
     window.addEventListener('focus', reconnect);
+    window.addEventListener('pageshow', reconnect);
+    document.addEventListener('visibilitychange', visible);
     return () => {
       window.removeEventListener('popstate', pop);
       window.removeEventListener('online', reconnect);
       window.removeEventListener('focus', reconnect);
+      window.removeEventListener('pageshow', reconnect);
+      document.removeEventListener('visibilitychange', visible);
     };
   }, []);
   useEffect(() => {

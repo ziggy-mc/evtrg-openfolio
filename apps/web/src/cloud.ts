@@ -58,6 +58,23 @@ export class CloudError extends Error {
     super(message);
   }
 }
+function requestSignal(signal?: AbortSignal | null) {
+  const timeout = AbortSignal.timeout(30000);
+  if (!signal) return timeout;
+  // Compose cancellation without requiring AbortSignal.any on older Safari.
+  const controller = new AbortController();
+  const abort = () => {
+    controller.abort(signal.aborted ? signal.reason : timeout.reason);
+    signal.removeEventListener('abort', abort);
+    timeout.removeEventListener('abort', abort);
+  };
+  if (signal.aborted) abort();
+  else {
+    signal.addEventListener('abort', abort, { once: true });
+    timeout.addEventListener('abort', abort, { once: true });
+  }
+  return controller.signal;
+}
 export async function api<T>(
   path: string,
   options: RequestInit = {},
@@ -71,8 +88,8 @@ export async function api<T>(
     headers.set('x-workspace-generation', account.generation);
   }
   const r = await fetch(`/api${path}`, {
-    signal: AbortSignal.timeout(30000),
     ...options,
+    signal: requestSignal(options.signal),
     headers,
     credentials: 'same-origin',
   });
@@ -86,9 +103,17 @@ export async function api<T>(
       r.status,
     );
   }
-  return r.json();
+  const data = await r.json();
+  options.signal?.throwIfAborted();
+  return data;
 }
-export async function syncProject(p: LocalProject, a: Account, mutationId?: string) {
+export async function syncProject(
+  p: LocalProject,
+  a: Account,
+  mutationId?: string,
+  signal?: AbortSignal,
+) {
+  signal?.throwIfAborted();
   if (!supportsCloud(p))
     throw new CloudError(
       'PROJECT_LOCAL_ONLY',
@@ -122,6 +147,7 @@ export async function syncProject(p: LocalProject, a: Account, mutationId?: stri
     `/projects/${p.id}`,
     {
       method: 'PUT',
+      signal,
       body: JSON.stringify({
         document: projectSchema.parse(p),
         mutationId,
@@ -132,6 +158,7 @@ export async function syncProject(p: LocalProject, a: Account, mutationId?: stri
     a,
   );
   const contentHash = await fingerprint(new Blob([projectContent(p)]));
+  signal?.throwIfAborted();
   if (result.contentHash && result.contentHash !== contentHash)
     throw new CloudError(
       'REVISION_CONFLICT',
@@ -140,7 +167,8 @@ export async function syncProject(p: LocalProject, a: Account, mutationId?: stri
     );
   return mergeCloudRevision(p, { ...result, contentHash });
 }
-export async function syncAsset(projectId: string, id: string, a: Account) {
+export async function syncAsset(projectId: string, id: string, a: Account, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   const project = await getProject(projectId);
   if (project && !supportsCloud(project))
     throw new CloudError('PROJECT_LOCAL_ONLY', 'Showcase files stay on this device.', 403);
@@ -165,12 +193,13 @@ export async function syncAsset(projectId: string, id: string, a: Account) {
     }
     return false;
   }
+  signal?.throwIfAborted();
   if (!(await updateAssetStatus(projectId, id, hash, 'pending'))) return false;
   try {
     const r = await fetch(`/api/assets/${id}`, {
       method: 'POST',
       credentials: 'same-origin',
-      signal: AbortSignal.timeout(30000),
+      signal: requestSignal(signal),
       headers: {
         'Content-Type': 'application/octet-stream',
         'x-csrf-token': a.csrf,
@@ -185,6 +214,7 @@ export async function syncAsset(projectId: string, id: string, a: Account) {
       throw new CloudError(error.error.code, error.error.message, r.status);
     }
     const receipt = await r.json();
+    signal?.throwIfAborted();
     if (
       receipt.id !== id ||
       receipt.hash !== hash ||
@@ -199,6 +229,7 @@ export async function syncAsset(projectId: string, id: string, a: Account) {
       );
     return updateAssetStatus(projectId, id, hash, 'synced');
   } catch (error) {
+    if (signal?.aborted) throw error;
     await updateAssetStatus(
       projectId,
       id,
@@ -219,7 +250,15 @@ type ProjectResponse = {
 // Cache hydration is independent of configuration reconciliation and the upload outbox.
 // A missing row is durable retry state, including after a refresh or sign-in.
 const hydrationRuns = new Map<string, Promise<void>>();
-export function hydrateAssets(p: LocalProject, a: Account, manifest?: Account['assets']) {
+export function hydrateAssets(
+  p: LocalProject,
+  a: Account,
+  manifest?: Account['assets'],
+  signal?: AbortSignal,
+) {
+  // A background run owns its cancellation. It must not join or cancel a project
+  // opened independently, nor join work abandoned before the tab was suspended.
+  if (signal) return hydrateProjectAssets(p, a, manifest, signal);
   const key = JSON.stringify([p.id, a.generation, p.assets]);
   const running = hydrationRuns.get(key);
   if (running) return running;
@@ -227,15 +266,22 @@ export function hydrateAssets(p: LocalProject, a: Account, manifest?: Account['a
   hydrationRuns.set(key, work);
   return work;
 }
-async function hydrateProjectAssets(p: LocalProject, a: Account, manifest?: Account['assets']) {
+async function hydrateProjectAssets(
+  p: LocalProject,
+  a: Account,
+  manifest?: Account['assets'],
+  signal?: AbortSignal,
+) {
+  signal?.throwIfAborted();
   if (p.cloud?.generation !== a.generation) return;
   if (!manifest) {
-    const data = await api<ProjectResponse>(`/projects/${p.id}`, {}, a);
+    const data = await api<ProjectResponse>(`/projects/${p.id}`, { signal }, a);
     if (data.generation !== a.generation)
       throw new CloudError('WORKSPACE_EXPIRED', 'Cloud workspace changed.', 410);
     manifest = data.assets || [];
   }
   for (const meta of p.assets) {
+    signal?.throwIfAborted();
     if (p.deletedAssetIds?.includes(meta.id)) continue;
     const old = await getAsset(p.id, meta.id);
     const remote = manifest.find(
@@ -249,7 +295,7 @@ async function hydrateProjectAssets(p: LocalProject, a: Account, manifest?: Acco
       try {
         const r = await fetch(`/api/assets/${meta.id}`, {
           credentials: 'same-origin',
-          signal: AbortSignal.timeout(30000),
+          signal: requestSignal(signal),
           headers: { 'x-workspace-generation': a.generation },
         });
         if (!r.ok) throw new Error('Asset download failed');
@@ -257,10 +303,12 @@ async function hydrateProjectAssets(p: LocalProject, a: Account, manifest?: Acco
         if (downloaded.size !== remote.size || (await fingerprint(downloaded)) !== remote.hash)
           throw new Error('Asset integrity check failed');
         blob = new Blob([downloaded], { type: remote.mime });
-      } catch {
+      } catch (error) {
+        if (signal?.aborted) throw error;
         // Keep an honest placeholder. The signed-in sync service retries without replacing edits.
       }
     }
+    signal?.throwIfAborted();
     await cacheCloudAsset(
       {
         key: `${p.id}:${meta.id}`,
