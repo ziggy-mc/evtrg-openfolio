@@ -251,3 +251,92 @@ test('an expired mobile login preserves changes and saves them after signing in 
   ).toContainText('Saved to cloud');
   expect((await localState(page)).jobs).toHaveLength(0);
 });
+
+test('a larger GIF survives Load failed and a slow upload receipt without losing its lease or animation', async ({
+  page,
+  context,
+}) => {
+  test.setTimeout(120000);
+  const { animatedGif } = await import('../gif-fixture');
+  const { createHash } = await import('node:crypto');
+  const bytes = await animatedGif();
+  const expectedHash = createHash('sha256').update(bytes).digest('hex');
+  const user = 'gif-network-recovery';
+  await page.setViewportSize({ width: 390, height: 844 });
+  await context.addCookies([await fixture.session(user)]);
+  await createGuest(page, fixture.origin);
+  await enableCloud(page);
+  let attempts = 0;
+  let uploadStarted = 0;
+  let persisted = false;
+  await page.route('**/api/assets/*', async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    attempts++;
+    if (attempts === 1) return route.abort('failed');
+    expect(route.request().postDataBuffer()).toEqual(bytes);
+    uploadStarted = Date.now();
+    const response = await route.fetch();
+    expect(response.status()).toBe(201);
+    persisted = true;
+    // Real elapsed time: exceeds both the old 30-second request deadline and
+    // 45-second lease, so a lost upload cannot be hidden by merely raising one.
+    await new Promise((resolve) => setTimeout(resolve, 55000));
+    await route.fulfill({ response });
+  });
+  await page
+    .getByLabel('Upload Profile picture', { exact: true })
+    .setInputFiles({ name: 'large-animation.gif', mimeType: 'image/gif', buffer: bytes });
+  await expect.poll(() => persisted, { timeout: 20000 }).toBe(true);
+  await expect.poll(() => Date.now() - uploadStarted, { timeout: 55000 }).toBeGreaterThan(47000);
+  const lease = await page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve) => {
+      const request = indexedDB.open('openfolio');
+      request.onsuccess = () => resolve(request.result);
+    });
+    try {
+      const jobs = await new Promise<
+        { status: string; leaseUntil?: number; leaseOwner?: string }[]
+      >((resolve) => {
+        const request = db.transaction('outbox').objectStore('outbox').getAll();
+        request.onsuccess = () => resolve(request.result);
+      });
+      return jobs[0];
+    } finally {
+      db.close();
+    }
+  });
+  expect(lease.status).toBe('syncing');
+  expect(lease.leaseOwner).toBeTruthy();
+  expect(lease.leaseUntil).toBeGreaterThan(Date.now());
+  await expect.poll(async () => (await localState(page)).jobs, { timeout: 20000 }).toHaveLength(0);
+  expect(attempts).toBe(2);
+  expect((await localState(page)).files).toEqual([{ bytes: bytes.length, status: 'synced' }]);
+  const account = (await fixture.store.accounts.findOne({ _id: user }))!;
+  expect(account.assets).toHaveLength(1);
+  expect(account.assets[0]).toMatchObject({
+    mime: 'image/gif',
+    size: bytes.length,
+    hash: expectedHash,
+    ready: true,
+  });
+  const downloaded = await context.request.get(
+    `${fixture.origin}/api/assets/${account.assets[0].id}`,
+  );
+  expect(downloaded.headers()['content-type']).toContain('image/gif');
+  expect(await downloaded.body()).toEqual(bytes);
+  await page
+    .getByRole('group', { name: 'Editor view' })
+    .getByRole('button', { name: 'Preview', exact: true })
+    .click();
+  await expect
+    .poll(async () =>
+      page
+        .frameLocator('iframe[title="Your website live preview"]')
+        .locator('.avatar')
+        .evaluate(
+          (image) =>
+            (image as HTMLImageElement).complete && (image as HTMLImageElement).naturalWidth > 0,
+        ),
+    )
+    .toBe(true);
+});

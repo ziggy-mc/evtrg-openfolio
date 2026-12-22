@@ -1,5 +1,13 @@
 import { supportsCloud } from '../../../packages/shared/src/projects';
-import { api, syncAsset, syncProject, hydrateAssets, CloudError, type Account } from './cloud';
+import {
+  api,
+  syncAsset,
+  syncProject,
+  hydrateAssets,
+  CloudError,
+  transferTimeout,
+  type Account,
+} from './cloud';
 import {
   claimSync,
   finishSync,
@@ -15,7 +23,7 @@ import {
   type SyncJob,
 } from './storage';
 
-type Run = { owner: string; controller: AbortController; progressAt: number };
+type Run = { owner: string; controller: AbortController; deadlineAt: number };
 const sessionMessage =
   'Your cloud session has expired. Sign in again to resume saving. Your changes are saved locally.';
 
@@ -53,7 +61,7 @@ export function startAutoSync(
     const run: Run = {
       owner: crypto.randomUUID(),
       controller: new AbortController(),
-      progressAt: Date.now(),
+      deadlineAt: Date.now() + 35000,
     };
     active = run;
     const signal = run.controller.signal;
@@ -66,7 +74,7 @@ export function startAutoSync(
       if (!(await renewSync(job)))
         throw new Error('Cloud save lease expired. Saving will retry automatically.');
       check();
-      run.progressAt = Date.now();
+      run.deadlineAt = Date.now() + 35000;
     };
     try {
       for (const pending of await listSyncJobs()) {
@@ -139,7 +147,31 @@ export function startAutoSync(
             )
               continue;
             try {
-              await syncAsset(project.id, file.meta.id, account, signal);
+              // A large GIF may take longer than the normal request/lease window.
+              // Keep only this attempt's lease alive until its bounded deadline.
+              run.deadlineAt = Date.now() + transferTimeout(file.blob.size) + 5000;
+              let renewing = false;
+              const leaseTimer = window.setInterval(() => {
+                if (renewing || signal.aborted) return;
+                renewing = true;
+                void renewSync(job)
+                  .then((owned) => {
+                    if (!owned) run.controller.abort();
+                  })
+                  .catch(() => run.controller.abort())
+                  .finally(() => {
+                    renewing = false;
+                  });
+              }, 15000);
+              const stopLeaseTimer = () => clearInterval(leaseTimer);
+              signal.addEventListener('abort', stopLeaseTimer, { once: true });
+              try {
+                await syncAsset(project.id, file.meta.id, account, signal);
+              } finally {
+                stopLeaseTimer();
+                signal.removeEventListener('abort', stopLeaseTimer);
+                run.deadlineAt = Date.now() + 35000;
+              }
               // Refresh authoritative quota between uploads.
               await renew(job);
               Object.assign(account, await api<Account>('/me', { signal }));
@@ -162,7 +194,7 @@ export function startAutoSync(
           check();
           const conflict = error instanceof CloudError && error.code === 'REVISION_CONFLICT';
           const blocked =
-            error instanceof CloudError && [400, 409, 410, 413].includes(error.status);
+            error instanceof CloudError && [400, 409, 410, 413, 415].includes(error.status);
           await finishSync(job, {
             message:
               error instanceof CloudError && error.status === 401
@@ -194,7 +226,9 @@ export function startAutoSync(
             const files = await getAssets(project.id);
             if (project.assets.some((m) => !files.some((f) => f.meta.id === m.id && f.blob))) {
               try {
-                await hydrateAssets(project, account, undefined, signal);
+                await hydrateAssets(project, account, undefined, signal, (bytes) => {
+                  run.deadlineAt = Date.now() + transferTimeout(bytes) + 5000;
+                });
               } catch (error) {
                 check();
                 if (expired(error)) return;
@@ -222,7 +256,7 @@ export function startAutoSync(
               check();
               await queueProject(project.id);
             }
-            run.progressAt = Date.now();
+            run.deadlineAt = Date.now() + 35000;
           }
           check();
           onSynced(account);
@@ -242,7 +276,7 @@ export function startAutoSync(
   const resume = async (restart = false) => {
     if (stopped || document.visibilityState === 'hidden') return;
     paused = false;
-    if (restart || (active && Date.now() - active.progressAt >= 35000)) await cancel();
+    if (restart || (active && Date.now() >= active.deadlineAt)) await cancel();
     nextAssets = 0;
     try {
       for (const job of await listSyncJobs()) {
@@ -291,7 +325,7 @@ export function startAutoSync(
   window.addEventListener('focus', focus);
   const timer = window.setInterval(() => {
     // Wall-clock detection also covers sleep where no lifecycle event was delivered.
-    if (active && Date.now() - active.progressAt >= 35000) returned();
+    if (active && Date.now() >= active.deadlineAt) returned();
     else wake();
   }, 2000);
   void resume();

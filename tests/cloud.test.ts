@@ -546,3 +546,36 @@ it('rejects direct Showcase sync calls before any network request and preserves 
   expect(network).not.toHaveBeenCalled();
   expect(await (await getAssets(p.id))[0].blob!.text()).toBe('bytes');
 });
+
+it('reports a proxy HTML size rejection for a GIF without losing its HTTP status or original bytes', async () => {
+  const { animatedGif } = await import('./gif-fixture');
+  const blob = new Blob([await animatedGif(64)], { type: 'image/gif' });
+  const hash = await fingerprint(blob);
+  const meta = { id: newId(), name: 'animation.gif', mime: 'image/gif', size: blob.size, hash };
+  const p = await saveProject({ ...newProject(), assets: [meta] });
+  await saveAsset({
+    key: `${p.id}:${meta.id}`,
+    projectId: p.id,
+    meta,
+    blob,
+    hash,
+    status: 'local',
+  });
+  const a = account();
+  a.usedBytes = 0;
+  a.limits.assetBytes = blob.size;
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+    new Response('<html>413 Request Entity Too Large</html>', {
+      status: 413,
+      headers: { 'Content-Type': 'text/html' },
+    }),
+  );
+  await expect(syncAsset(p.id, meta.id, a)).rejects.toMatchObject({
+    code: 'FILE_TOO_LARGE',
+    status: 413,
+    message: expect.stringContaining('server or proxy'),
+  });
+  const cached = (await getAssets(p.id))[0];
+  expect(cached.status).toBe('failed');
+  expect(await cached.blob!.arrayBuffer()).toEqual(await blob.arrayBuffer());
+});

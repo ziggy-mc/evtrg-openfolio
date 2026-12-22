@@ -11,7 +11,7 @@ Upload success was accepted from any successful HTTP response without checking a
 ## Changes
 
 - Project responses carry a fresh authorized asset manifest. The browser independently hydrates all referenced project assets, including when it retains a newer local draft.
-- Download requests use same-origin session credentials, expected workspace generation, a 30-second timeout and size/SHA-256 verification. Only verified bytes populate the cache. Individual failures retain honest placeholders and do not prevent other media from loading.
+- Download requests use same-origin session credentials, expected workspace generation, a bounded timeout based on file size and size/SHA-256 verification. Only verified bytes populate the cache. Individual failures retain honest placeholders and do not prevent other media from loading.
 - Missing cache entries trigger automatic reconciliation every five seconds while the authorized account is signed in. IndexedDB preserves that retry state across reloads. Network/upload jobs retain bounded backoff and cross-tab leases.
 - Cache commits atomically recheck project existence, workspace generation, current asset metadata, replacements and deletion tombstones. File-only updates enqueue uploads, and opening clean configuration preserves pending upload/deletion jobs.
 - Server manifests and downloads verify actual persisted size/checksum. Upload receipts include stable ID, hash, byte count, generation and readiness. Matching missing/corrupt files can be repaired without changing IDs or double-counting quota. Concurrent active reservations return a temporary error; abandoned matching reservations can retry after 60 seconds.
@@ -20,6 +20,14 @@ Upload success was accepted from any successful HTTP response without checking a
 - Export attempts authorized hydration before displaying its existing missing-file confirmation. Phase 4 website/backup separation, deployment targets, generic runtime paths and navigation are preserved.
 
 The account asset quota remains **10,485,760 bytes (10 MiB, displayed as 10 MB)** by default. Over-quota files remain complete in the original browser and appear unavailable elsewhere. Eligible local files retry when space becomes available; deliberate upload opt-outs remain respected.
+
+### GIF transfers on slower connections
+
+Uploads send a byte snapshot read from the stored Blob, preserving the entire original GIF and its animation. File transfers allow 30 seconds of overhead plus time at 32 KiB/s, capped at five minutes; configuration requests retain their 30-second timeout. The sync worker uses the same transfer deadline and renews the owning upload lease every 15 seconds. Cancellation on suspension/logout stops both the request and its renewal timer. Download deadlines also account for file size, with the watchdog updated for each file.
+
+Browser `Load failed` errors identify the affected file and remain retryable. HTTP errors from a proxy retain their status even when the body is HTML: a 413 size rejection explains the server/proxy limit instead of becoming a JSON parsing error with endless automatic retries. Type/size rejections require an explicit retry. Cloud quotas, original local files, file-signature checks and GIF animation bytes are unchanged.
+
+`tests/transfer.test.ts` exercises slow GIF uploads/downloads beyond 30 seconds, browser network failures followed by retry, bounded stalls and immediate cancellation. The browser regression in `cloud-resume.spec.ts` uploads a valid multi-frame GIF with a large comment extension, injects a network failure, then delays its receipt for 55 real seconds. It checks lease renewal beyond the original 45-second window, byte-for-byte authenticated download and image decoding in the preview. WebKit uses a persistent profile because headless WPE's ephemeral IndexedDB store cannot persist any Blob.
 
 ## Open Folder clarification
 

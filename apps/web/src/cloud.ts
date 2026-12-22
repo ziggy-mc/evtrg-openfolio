@@ -58,8 +58,13 @@ export class CloudError extends Error {
     super(message);
   }
 }
-function requestSignal(signal?: AbortSignal | null) {
-  const timeout = AbortSignal.timeout(30000);
+// Allow 32 KiB/s plus connection/receipt overhead, bounded to five minutes.
+// Larger original GIFs/media need more time than small configuration requests.
+export function transferTimeout(bytes: number) {
+  return Math.min(300000, 30000 + Math.ceil(bytes / 32768) * 1000);
+}
+function requestSignal(signal?: AbortSignal | null, milliseconds = 30000) {
+  const timeout = AbortSignal.timeout(milliseconds);
   if (!signal) return timeout;
   // Compose cancellation without requiring AbortSignal.any on older Safari.
   const controller = new AbortController();
@@ -74,6 +79,23 @@ function requestSignal(signal?: AbortSignal | null) {
     timeout.addEventListener('abort', abort, { once: true });
   }
   return controller.signal;
+}
+async function responseError(response: Response) {
+  const data = await response.json().catch(() => undefined);
+  const oversized = response.status === 413;
+  return new CloudError(
+    typeof data?.error?.code === 'string'
+      ? data.error.code
+      : oversized
+        ? 'FILE_TOO_LARGE'
+        : 'REQUEST_FAILED',
+    typeof data?.error?.message === 'string'
+      ? data.error.message
+      : oversized
+        ? 'The server or proxy refused this file because of its upload size limit. Your original file is saved locally. Check the server and proxy upload limits before retrying.'
+        : `Cloud request failed (HTTP ${response.status}). Your local files are safe.`,
+    response.status,
+  );
 }
 export async function api<T>(
   path: string,
@@ -93,16 +115,7 @@ export async function api<T>(
     headers,
     credentials: 'same-origin',
   });
-  if (!r.ok) {
-    const data = await r
-      .json()
-      .catch(() => ({ error: { code: 'REQUEST_FAILED', message: 'Cloud request failed' } }));
-    throw new CloudError(
-      data.error?.code || 'REQUEST_FAILED',
-      data.error?.message || 'Cloud request failed',
-      r.status,
-    );
-  }
+  if (!r.ok) throw await responseError(r);
   const data = await r.json();
   options.signal?.throwIfAborted();
   return data;
@@ -196,10 +209,14 @@ export async function syncAsset(projectId: string, id: string, a: Account, signa
   signal?.throwIfAborted();
   if (!(await updateAssetStatus(projectId, id, hash, 'pending'))) return false;
   try {
+    // Send a byte snapshot instead of handing fetch a persisted native Blob
+    // handle. GIF frames and original bytes are preserved without conversion.
+    const bytes = await local.blob.arrayBuffer();
+    signal?.throwIfAborted();
     const r = await fetch(`/api/assets/${id}`, {
       method: 'POST',
       credentials: 'same-origin',
-      signal: requestSignal(signal),
+      signal: requestSignal(signal, transferTimeout(local.blob.size)),
       headers: {
         'Content-Type': 'application/octet-stream',
         'x-csrf-token': a.csrf,
@@ -207,12 +224,9 @@ export async function syncAsset(projectId: string, id: string, a: Account, signa
         'x-project-id': projectId,
         'x-workspace-generation': a.generation,
       },
-      body: local.blob,
+      body: bytes,
     });
-    if (!r.ok) {
-      const error = await r.json();
-      throw new CloudError(error.error.code, error.error.message, r.status);
-    }
+    if (!r.ok) throw await responseError(r);
     const receipt = await r.json();
     signal?.throwIfAborted();
     if (
@@ -236,6 +250,18 @@ export async function syncAsset(projectId: string, id: string, a: Account, signa
       hash,
       error instanceof CloudError && error.code === 'ASSET_QUOTA' ? 'local' : 'failed',
     );
+    if (error instanceof Error && error.name === 'TimeoutError')
+      throw new CloudError(
+        'UPLOAD_TIMEOUT',
+        `Uploading ${local.meta.name} timed out. Your original file is saved locally; cloud saving will retry when the connection is available.`,
+        408,
+      );
+    if (error instanceof TypeError)
+      throw new CloudError(
+        'UPLOAD_NETWORK',
+        `Could not upload ${local.meta.name}: ${error.message}. Check your connection and server upload limits. Your original file is saved locally; cloud saving will retry.`,
+        0,
+      );
     throw error;
   }
 }
@@ -255,10 +281,11 @@ export function hydrateAssets(
   a: Account,
   manifest?: Account['assets'],
   signal?: AbortSignal,
+  onDownload?: (bytes: number) => void,
 ) {
   // A background run owns its cancellation. It must not join or cancel a project
   // opened independently, nor join work abandoned before the tab was suspended.
-  if (signal) return hydrateProjectAssets(p, a, manifest, signal);
+  if (signal) return hydrateProjectAssets(p, a, manifest, signal, onDownload);
   const key = JSON.stringify([p.id, a.generation, p.assets]);
   const running = hydrationRuns.get(key);
   if (running) return running;
@@ -271,6 +298,7 @@ async function hydrateProjectAssets(
   a: Account,
   manifest?: Account['assets'],
   signal?: AbortSignal,
+  onDownload?: (bytes: number) => void,
 ) {
   signal?.throwIfAborted();
   if (p.cloud?.generation !== a.generation) return;
@@ -292,10 +320,11 @@ async function hydrateProjectAssets(
     if ((meta.hash && cachedHash !== meta.hash) || (remote && cachedHash !== remote.hash))
       blob = undefined;
     if (!blob && remote) {
+      onDownload?.(remote.size);
       try {
         const r = await fetch(`/api/assets/${meta.id}`, {
           credentials: 'same-origin',
-          signal: requestSignal(signal),
+          signal: requestSignal(signal, transferTimeout(remote.size)),
           headers: { 'x-workspace-generation': a.generation },
         });
         if (!r.ok) throw new Error('Asset download failed');
@@ -306,6 +335,8 @@ async function hydrateProjectAssets(
       } catch (error) {
         if (signal?.aborted) throw error;
         // Keep an honest placeholder. The signed-in sync service retries without replacing edits.
+      } finally {
+        onDownload?.(0);
       }
     }
     signal?.throwIfAborted();
